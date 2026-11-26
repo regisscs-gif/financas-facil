@@ -18,7 +18,8 @@ concurrency:
 jobs:
   # Suíte E2E (tests/run.py): se qualquer teste falhar, o deploy NÃO acontece.
   test:
-    runs-on: ubuntu-latest
+    # Fixado: Playwright 1.60 não suporta o Ubuntu 26.04 (atual ubuntu-latest).
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout

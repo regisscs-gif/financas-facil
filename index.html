@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v130';
+var APP_VERSION = 'v131';
 
 var currentUser = null;
 var accessToken = null;
@@ -1827,6 +1827,84 @@ function migrarCicloDiaUtil(){
     }
   });
   if(res.movidas||res.vinculadas)log('mig_ciclo_util',{movidas:res.movidas,vinculadas:res.vinculadas,det:res.det});
+  return res;
+}
+// v131: refaz os vínculos débito↔fixo gravados antes da v125/v129. Dois defeitos antigos:
+//  1) a supressão ia para o mês-calendário do débito, não o do CICLO (dia 25 → mês seguinte),
+//     deixando um ciclo sem baixa (fixo previsto + débito real = contado em dobro);
+//  2) o pareamento por ordem ligava débito ao fixo errado (ex.: Claro → "Theo").
+// Só atua na janela já reconciliada (do 1º ciclo com supressão/vínculo em diante). Por ciclo,
+// repareia os débitos importados com os fixos vigentes: regra aprendida > valor exato (2%/R$1) >
+// mesma categoria (de qualquer versão do fixo) até 60%; receita 80–125%. Conservador: uma baixa
+// antiga sem novo débito correspondente é mantida (estado anterior); "pago por fora" (subVal 0)
+// e exclusões manuais não são tocados. Idempotente via db.migFixoVinc1.
+function repararVinculosFixos(){
+  var res={religados:0,desligados:0,novas:0,det:[]};
+  var subs=db.ocorrs.filter(function(o){return o.deleted&&o.sub;});
+  var ligados=db.lancs.filter(function(l){return l.subGid&&l.data;});
+  if(!subs.length&&!ligados.length)return res;
+  var ini=null;
+  subs.forEach(function(o){if(!ini||o.mk<ini)ini=o.mk;});
+  ligados.forEach(function(l){var k=cicloMesKey(l.data);if(!ini||k<ini)ini=k;});
+  var cats={};db.fixos.forEach(function(f){(cats[f.gid]=cats[f.gid]||{})[f.cat]=true;});
+  function base(mk){
+    var b={};
+    db.fixos.forEach(function(f){if(f.ini<=mk&&(f.fim===null||f.fim>mk)&&(!b[f.gid]||f.ini>b[f.gid].ini))b[f.gid]=f;});
+    return Object.keys(b).map(function(g){return b[g];});
+  }
+  var hist={}; // 2ª passada: descrição que paga o mesmo fixo na maioria dos ciclos tem preferência
+  function custo(l,f){
+    if(l.tipo!==f.tipo||!f.val)return null;
+    var rel=Math.abs(l.val-f.val)/f.val;
+    if(f.tipo==='r')return(l.val>=f.val*0.8&&l.val<=f.val*1.25)?rel:null;
+    if((db.syncRegrasFixo||{})[regraKey(l.desc)]===f.gid&&rel<=0.6)return -1;
+    if(hist[regraKey(l.desc)]===f.gid&&rel<=0.6)return -1+rel/10;
+    if(Math.abs(l.val-f.val)<=syncTol(f.val))return rel-1;
+    if(cats[f.gid][l.cat]&&rel<=0.6)return rel;
+    return null;
+  }
+  var porMk={};
+  db.lancs.forEach(function(l){
+    if(!l.data||!(l.sub==='imp'||l.subGid))return;
+    var mk=cicloMesKey(l.data);if(mk<ini)return;
+    (porMk[mk]=porMk[mk]||[]).push(l);
+  });
+  var novo,antes={};
+  db.lancs.forEach(function(l){if(l.subGid)antes[l.id]=l.subGid;});
+  function parear(){
+    novo=[];
+    Object.keys(porMk).sort().forEach(function(mk){
+      var pares=[];
+      base(mk).forEach(function(f){porMk[mk].forEach(function(l){var c=custo(l,f);if(c!==null)pares.push({l:l,f:f,c:c});});});
+      pares.sort(function(a,b){return a.c-b.c||Math.abs(a.l.data.slice(8)-a.f.dia)-Math.abs(b.l.data.slice(8)-b.f.dia);});
+      var usoL={},usoF={};
+      pares.forEach(function(p){if(usoL[p.l.id]||usoF[p.f.gid])return;usoL[p.l.id]=usoF[p.f.gid]=true;novo.push({l:p.l,gid:p.f.gid,mk:mk});});
+    });
+  }
+  parear();
+  var cont={};
+  novo.forEach(function(n){var k=regraKey(n.l.desc);if(!k)return;(cont[k]=cont[k]||{})[n.gid]=(cont[k][n.gid]||0)+1;});
+  Object.keys(cont).forEach(function(k){
+    var gs=Object.keys(cont[k]).sort(function(a,b){return cont[k][b]-cont[k][a];}),tot=0;
+    gs.forEach(function(g){tot+=cont[k][g];});
+    if(cont[k][gs[0]]>=2&&cont[k][gs[0]]*2>tot)hist[k]=+gs[0];
+  });
+  parear();
+  // aplica: limpa vínculos da janela e regrava
+  db.lancs.forEach(function(l){if(l.subGid&&l.data&&cicloMesKey(l.data)>=ini)delete l.subGid;});
+  novo.forEach(function(n){
+    n.l.subGid=n.gid;
+    if(antes[n.l.id]!==n.gid){res.religados++;res.det.push(n.l.data+' '+n.l.desc+' '+n.l.val+': fixo '+(antes[n.l.id]||'-')+' → '+n.gid+' ('+n.mk+')');}
+    var idx=db.ocorrs.findIndex(function(o){return o.gid===n.gid&&o.mk===n.mk;});
+    if(idx<0||!db.ocorrs[idx].deleted)res.novas++;
+    var ov={id:idx>=0?db.ocorrs[idx].id:db.noid++,gid:n.gid,mk:n.mk,desc:'',val:0,dia:0,cat:'',tipo:'',deleted:true,sub:true,subVal:n.l.val};
+    if(idx>=0)db.ocorrs[idx]=ov;else db.ocorrs.push(ov);
+  });
+  Object.keys(antes).forEach(function(id){
+    var l=db.lancs.find(function(x){return x.id===+id;});
+    if(l&&!l.subGid){res.desligados++;res.det.push(l.data+' '+l.desc+' '+l.val+': desligado do fixo '+antes[id]);}
+  });
+  if(res.religados||res.desligados||res.novas)log('mig_fixo_vinc',{religados:res.religados,desligados:res.desligados,novas:res.novas,det:res.det});
   return res;
 }
 function dedupCCLancsCase(){
@@ -4381,6 +4459,8 @@ async function init(){
     db.migDedupCase=1;
     var _mc=(!db.migCicloUtil1)?migrarCicloDiaUtil():null;
     db.migCicloUtil1=1;
+    var _fv=(!db.migFixoVinc1)?repararVinculosFixos():null;
+    db.migFixoVinc1=1;
     ajustarCicloInicial();
     syncFaturas();
     salvar();
@@ -4389,6 +4469,7 @@ async function init(){
     if(_rc&&(_rc.reconc||_rc.recriadas))setTimeout(function(){toast('✓ Parcelas reconciliadas: '+(_rc.reconc+_rc.recriadas)+' pagamento'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+' vinculado'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+'.');},1400);
     if(_dd&&_dd.removidos)setTimeout(function(){toast('✓ '+_dd.removidos+' lançamento'+(_dd.removidos!==1?'s':'')+' de cartão duplicado'+(_dd.removidos!==1?'s':'')+' removido'+(_dd.removidos!==1?'s':'')+'.');},1900);
     if(_mc&&(_mc.movidas||_mc.vinculadas))setTimeout(function(){toast('✓ Ciclo ajustado ao dia útil: '+(_mc.movidas+_mc.vinculadas)+' fixo'+((_mc.movidas+_mc.vinculadas)!==1?'s':'')+' reconciliado'+((_mc.movidas+_mc.vinculadas)!==1?'s':'')+'.');},2400);
+    if(_fv&&(_fv.religados||_fv.novas))setTimeout(function(){toast('✓ Vínculos débito↔fixo revisados: '+(_fv.religados+_fv.novas)+' ajuste'+((_fv.religados+_fv.novas)!==1?'s':'')+'.');},2900);
     var resizeTimer;
     window.addEventListener('resize',function(){clearTimeout(resizeTimer);resizeTimer=setTimeout(balanceDash,150);});
   } else {

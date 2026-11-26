@@ -167,6 +167,8 @@ Idempotent repair functions run in `init()` after `carregarDados()`, each guarde
 - `reprocessarParcelasFaturaCSV()` (flag `db.migParcCSV`) — backfills future installments for card parcelas imported before replication existed.
 - `reconciliarParcelasExistentes()` (flag `db.migReconcParc2`) — links already-imported debits to avulso parcelas (marks `pago`, recreates a missing parcela slot from the debit). Bumping to a new flag name re-runs it after a logic change.
 
+- `repararVinculosFixos()` (flag `db.migFixoVinc1`, v131) — re-pairs debit↔fixo links made before v125/v129 (suppression keyed by calendar month instead of cycle ⇒ a cycle with fixo planned + real debit = double count; order-based pairing linked e.g. Claro → "Theo"). Window = from the first cycle with any suppression/link. Per cycle, greedy pairing of imported debits with fixo versions: learned rule > description that pays the same fixo in most cycles (2nd pass) > exact value > same category (any version) within 60%; income 80–125%. Conservative: an old suppression with no new matching debit is kept; `subVal:0` (pago por fora) and manual deletes untouched.
+
 When changing reconciliation logic that should re-apply to existing data, introduce a **new** flag (e.g. `migReconcParc2` → `migReconcParc3`).
 
 ### Evolução (12 meses, com drill-down, v119)

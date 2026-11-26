@@ -1161,6 +1161,48 @@ def t_cfg_backup_invalido(app):
 def t_migracoes(app):
     app.abrir()
     d = app.be.patches[0]
-    for f in ['migParcCSV', 'migReconcParc2', 'migDedupCase', 'migCicloUtil1']:
+    for f in ['migParcCSV', 'migReconcParc2', 'migDedupCase', 'migCicloUtil1', 'migFixoVinc1']:
         eq(d.get(f), 1, 'flag %s gravada' % f)
     eq(len(d['lancs']) - len([l for l in d['lancs'] if l['sub'] == 'fat']), 3, 'sem lançamentos criados indevidamente')
+
+
+def _vinculos_antigos():
+    """Ciclo dia 25, dados como o import antigo deixava: supressões no mês-calendário (Agosto) para
+    débitos de 25/08 (ciclo de Setembro) e débitos ligados ao fixo errado (Claro → Theo, ...)."""
+    fixos = [{'id': i, 'gid': i, 'desc': d, 'val': v, 'dia': 25, 'cat': c, 'tipo': t, 'ini': '2026-01', 'fim': None}
+             for i, d, v, c, t in [(1, 'Salário', 10000, 'Salário', 'r'), (2, 'Celular', 104.9, 'Casa', 'e'),
+                                   (3, 'Theo', 250, 'Theo', 'e'), (4, 'Conta luz', 400, 'Casa', 'e')]]
+    def imp(i, data, desc, val, cat, sub_gid=None, tipo='e'):
+        l = {'id': i, 'desc': desc, 'val': val, 'data': data, 'cat': cat, 'tipo': tipo, 'sub': 'imp'}
+        if sub_gid:
+            l['subGid'] = sub_gid
+        return l
+    lancs = [imp(10, '2026-08-25', 'Pagamento de Pix QR Code CLARO', 104.9, 'Assinaturas', 3),
+             imp(11, '2026-08-25', 'TED enviada REGIS SANTOS', 250, 'Theo', 4),
+             imp(12, '2026-08-25', 'Pagamento de Pix QR Code CPFL', 395.44, 'Casa', 2),
+             imp(13, '2026-08-25', 'Compra débito JOCEMAR', 141.4, 'Supermercado', 3),
+             imp(14, '2026-08-25', 'Salário EMPRESA', 10000, 'Salário', tipo='r')]
+    def sup(i, gid, val):
+        return {'id': i, 'gid': gid, 'mk': '2026-08', 'desc': '', 'val': 0, 'dia': 0, 'cat': '', 'tipo': '', 'deleted': True, 'sub': True, 'subVal': val}
+    ocorrs = [sup(1, 3, 104.9), sup(2, 4, 250), sup(3, 2, 395.44),
+              {'id': 4, 'gid': 1, 'mk': '2026-08', 'desc': '', 'val': 0, 'dia': 0, 'cat': '', 'tipo': '', 'deleted': True}]
+    return fx.base_db(cfg={'modelo': 'custom', 'diaInicio': 25}, fixos=fixos, lancs=lancs, ocorrs=ocorrs,
+                      cartoes=[], ccLancs=[], noid=10, catsE=fx.CATS_E + ['Casa', 'Theo', 'Assinaturas', 'Supermercado'])
+
+
+@teste('Migrações', 'reparo v131: baixa vai p/ o ciclo certo, débito religado ao fixo certo, sem contar em dobro',
+       dados=_vinculos_antigos)
+def t_mig_vinculos(app):
+    app.abrir()
+    d = app.be.patches[0]
+    eq(d.get('migFixoVinc1'), 1, 'flag gravada')
+    vinc = {l['desc']: l.get('subGid') for l in d['lancs']}
+    eq(vinc, {'Pagamento de Pix QR Code CLARO': 2, 'TED enviada REGIS SANTOS': 3, 'Pagamento de Pix QR Code CPFL': 4,
+              'Compra débito JOCEMAR': None, 'Salário EMPRESA': 1}, 'cada débito no fixo certo; mercado desligado')
+    sete = {o['gid']: o.get('subVal') for o in d['ocorrs'] if o['mk'] == '2026-09' and o['deleted']}
+    eq(sete, {1: 10000, 2: 104.9, 3: 250, 4: 395.44}, 'baixas no ciclo de Setembro (25/08–24/09)')
+    # Setembro na tela: só os valores reais (sem fixo previsto somado de novo)
+    app.ir_mes(-3)
+    check('Set' in app.mes_label(), app.mes_label())
+    check(brl(10000) in app.texto('#d-rec'), 'receita de Setembro = salário real: %s' % app.texto('#d-rec'))
+    check(brl(891.74) in app.texto('#d-exp'), 'despesa de Setembro = débitos reais: %s' % app.texto('#d-exp'))

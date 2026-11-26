@@ -7,3 +7,5 @@ node_modules/
 
 # Supabase CLI temp
 supabase/.temp/
+tests/.cache/
+__pycache__/

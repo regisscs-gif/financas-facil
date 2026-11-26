@@ -21,6 +21,17 @@ Two users with separate Supabase accounts: **Régis** (Itaú + Nubank) and **Car
 
 ## Running / Testing
 
+**E2E regression suite — run before EVERY production commit** (and after any change to `index.html`):
+
+```bash
+python3 tests/run.py            # whole suite (~2 min); exit code 1 on any failure
+python3 tests/run.py -k pluggy  # only tests whose name contains the text
+python3 tests/run.py --headed -x  # watch the browser, stop at first failure
+```
+
+`tests/` (Python Playwright + openpyxl, both already installed) drives `index.html` in a mobile-viewport Chromium as a user would (taps, typing, file chooser) and checks both the screen and what was PATCHed to Supabase. Nothing real is touched: `harness.py` injects a fake Supabase session, serves the `financas` row from `fixtures.py` and captures saves, stubs the Edge Functions and the Pluggy Connect SDK, freezes the clock at 26/11/2026 12:00 (America/Sao_Paulo) and blocks the service worker. CDN libs are cached in `tests/.cache/` (gitignored; failure screenshots land there too). Any JS error on the page fails the test. Coverage follows this document: shell/nav/login/logout, save debounce + guard, z-index, escHtml, dashboard totals and `'fam'` exclusion, desktop layout, lançamentos (avulso/parcelado/edit/delete/fatura drill-down/conta chips), fixos (versioning, encerrar, ocorrência), parcelas, cartões (window, Eu/Família, parcelas, 2-card limit, delete, resumo família), extrato import (Itaú CSV/XLSX, Santander XLSX, dedup, soft-dup, fixo suppression + `subGid`, parcela absorption, cycle-keyed suppression), fatura import (CSV, XLSX, Santander PDF, Itaú 2-column PDF, conferência), Pluggy (connect, config, sync preview/merge/rules/ignored/watermark/buffer/remove), Revisar, Evolução, Config (custom cycle + business day + anchors, categories, cofrinhos, log, backup), migrations. **When adding a feature or fixing a bug, add/adjust a test in `tests/test_app.py`.** A failing test is a finding: fix the app (or, if the spec changed, the test) — never delete a test to get green.
+
+
 No dev server for production. Validate JS syntax before **every** commit (works for `index.html` or `lab.html`):
 
 ```bash

@@ -18,8 +18,7 @@ concurrency:
 jobs:
   # Suíte E2E (tests/run.py): se qualquer teste falhar, o deploy NÃO acontece.
   test:
-    # Fixado: Playwright 1.60 não suporta o Ubuntu 26.04 (atual ubuntu-latest).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -32,7 +31,7 @@ jobs:
 
       - name: Install Playwright + openpyxl
         run: |
-          pip install playwright==1.60.0 openpyxl==3.1.5
+          pip install playwright==1.65.2 openpyxl==3.1.5
           python -m playwright install --with-deps chromium
 
       - name: Run E2E suite

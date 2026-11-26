@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v129';
+var APP_VERSION = 'v130';
 
 var currentUser = null;
 var accessToken = null;
@@ -2852,12 +2852,26 @@ document.getElementById('extrato-file-input').addEventListener('change',function
   }else{
     var reader=new FileReader();
     reader.onload=function(ev){
-      var linhas=ev.target.result.trim().split('\n').map(function(l){return l.split(/[;,]/);});
+      var linhas=splitCSVExtrato(ev.target.result);
       parsearLinhasExtrato(linhas);
     };
     reader.readAsText(file,'UTF-8');
   }
 });
+// CSV do extrato: separador ';' (padrão BR, valores com vírgula decimal) ou ',' com aspas.
+// Antes dividia por [;,] e "-45,90" virava "-45" + "90" (perdia centavos e deslocava colunas).
+function splitCSVExtrato(text){
+  var rows=text.replace(/\r/g,'').trim().split('\n');
+  var sep=rows.some(function(l){return l.indexOf(';')>=0;})?';':',';
+  return rows.map(function(l){
+    var out=[],cur='',q=false;
+    for(var i=0;i<l.length;i++){var ch=l[i];
+      if(ch==='"'){if(q&&l[i+1]==='"'){cur+='"';i++;}else q=!q;}
+      else if(ch===sep&&!q){out.push(cur);cur='';}
+      else cur+=ch;}
+    out.push(cur);return out;
+  });
+}
 function lerXLS(file){
   var reader=new FileReader();
   reader.onload=function(ev){
@@ -4292,7 +4306,7 @@ function confirmarEditCat(){
   arr[idx]=novo;
   reescreverCat(t,antigo,novo);
   log('cat_rename',{tipo:t,de:antigo,para:novo});
-  editCatCtx=null;fechar('ov-editcat');salvar();toast('✓ Categoria renomeada');render();
+  editCatCtx=null;fechar('ov-editcat');salvar();toast('✓ Categoria renomeada');renderCats();render();
 }
 // Alterna o modal para o painel de exclusão (com reatribuição obrigatória)
 function editcatIrExcluir(){
@@ -4324,7 +4338,7 @@ function confirmarDelCat(){
   }
   var arr=t==='r'?db.catsR:db.catsE;var idx=arr.indexOf(cat);if(idx>=0)arr.splice(idx,1);
   log('cat_del',{tipo:t,cat:cat,afetados:afetados,movidoPara:nova});
-  editCatCtx=null;fechar('ov-editcat');salvar();
+  editCatCtx=null;fechar('ov-editcat');salvar();renderCats(); // lista desatualizada → toque abriria a categoria errada
   toast('Categoria excluída'+(afetados>0?' · '+afetados+' movido(s) para '+nova:''));render();
 }
 

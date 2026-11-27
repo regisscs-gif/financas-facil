@@ -60,7 +60,7 @@ jobs:
       - name: Prepare site
         run: |
           mkdir -p _site
-          rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='tests' ./ _site/
+          rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='tests' --exclude='tools' --exclude='supabase' --exclude='pluggy' ./ _site/
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

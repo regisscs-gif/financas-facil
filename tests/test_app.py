@@ -183,6 +183,19 @@ def t_save_visibilidade(app):
     eq(len(app.be.patches), n, 'sem mudança na nuvem: nada recarregado nem gravado')
 
 
+@teste('Infra', 'ajuste feito fora do app (tools/dados.py) vira aviso + Log uma única vez',
+       dados=lambda: fx.base_db(ajustesExternos=[{'ts': '2026-11-26T10:00:00+00:00', 'desc': 'recategoriza 16 lançamentos'}]))
+def t_ajuste_externo(app):
+    app.abrir()
+    app.esperar_toast('Dados corrigidos fora do app: recategoriza 16 lançamentos')
+    log = app.js("()=>getLog().filter(function(e){return e.action==='ajuste_externo'})")
+    eq([e['data']['desc'] for e in log], ['recategoriza 16 lançamentos'], 'registrado no Log de atividade')
+    _gravacao_externa(app, 'Mercado')
+    app.js("()=>document.dispatchEvent(new Event('visibilitychange'))")
+    app.esperar_toast('Dados atualizados')
+    eq(len(app.js("()=>getLog().filter(function(e){return e.action==='ajuste_externo'})")), 1, 'mesmo ajuste não é registrado de novo')
+
+
 @teste('Infra', 'falha ao carregar: avisa e nunca grava o db vazio por cima da nuvem')
 def t_load_falha(app):
     app.be.falhar_get = True

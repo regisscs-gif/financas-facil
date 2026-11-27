@@ -1,4 +1,4 @@
-var CACHE = 'ff-v132';
+var CACHE = 'ff-v133';
 var SHELL = ['/financas-facil/', '/financas-facil/index.html'];
 
 self.addEventListener('install', function(e) {

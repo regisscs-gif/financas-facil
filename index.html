@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v132';
+var APP_VERSION = 'v133';
 
 var currentUser = null;
 var accessToken = null;
@@ -691,7 +691,7 @@ function renderLog() {
   el.innerHTML = entries.map(function(e) {
     var cor = e.action === 'error' ? '#f87171' : e.action.indexOf('del') >= 0 || e.action.indexOf('end') >= 0 ? '#fbbf24' : '#7b80a0';
     var hora = e.ts.replace('T',' ').substring(0,19);
-    var dado = e.data ? ' <span style="color:#4a4f6a">' + JSON.stringify(e.data) + '</span>' : '';
+    var dado = e.data ? ' <span style="color:#4a4f6a">' + escHtml(JSON.stringify(e.data)) + '</span>' : '';
     return '<div style="padding:4px 0;border-bottom:1px solid #22263a;font-size:10px;font-family:monospace"><span style="color:#4a4f6a">' + hora + '</span> <span style="color:' + cor + '">' + e.action + '</span>' + dado + '</div>';
   }).join('');
 }
@@ -744,6 +744,7 @@ async function carregarDados(){
       dbRev = res.data[0].rev;
       dadosCarregados = true;
       log('data_load', {ok:true, rev: dbRev, cfg: db.cfg});
+      registrarAjustesExternos();
       return true;
     }catch(e){
       console.warn('Erro ao carregar dados (tentativa '+tentativa+'):',e);
@@ -752,6 +753,20 @@ async function carregarDados(){
     }
   }
   return false;
+}
+
+// Correções feitas fora do app (tools/dados.py) deixam {ts,desc} em db.ajustesExternos:
+// na 1ª carga depois delas, entram no Log de atividade deste aparelho e mostram um aviso.
+function registrarAjustesExternos(){
+  try{
+    var visto = localStorage.getItem('ff_ajuste_visto') || '';
+    var novos = (db.ajustesExternos||[]).filter(function(a){ return a && a.ts > visto; });
+    if(!novos.length) return;
+    novos.forEach(function(a){ log('ajuste_externo', {em: a.ts, desc: a.desc}); });
+    localStorage.setItem('ff_ajuste_visto', novos[novos.length-1].ts);
+    var ult = novos[novos.length-1].desc;
+    setTimeout(function(){ toast('🛠 Dados corrigidos fora do app: '+ult+(novos.length>1?' (+'+(novos.length-1)+')':''),6000); },3400);
+  }catch(e){}
 }
 
 async function salvarNuvem(){

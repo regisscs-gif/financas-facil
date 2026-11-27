@@ -9,3 +9,4 @@ node_modules/
 supabase/.temp/
 tests/.cache/
 __pycache__/
+tools/.dados/

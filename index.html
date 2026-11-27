@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v131';
+var APP_VERSION = 'v132';
 
 var currentUser = null;
 var accessToken = null;
@@ -713,7 +713,7 @@ async function checkSession(){
 async function logout(){
   log('logout');
   await supa.auth.signOut();
-  currentUser=null; accessToken=null;
+  currentUser=null; accessToken=null; dadosCarregados=false; dbRev=null;
   document.getElementById('app-screen').style.display='none';
   document.getElementById('login-screen').style.display='flex';
   toggleUserMenu(true);
@@ -726,43 +726,90 @@ async function authHeaders(){
   return { Authorization:'Bearer '+accessToken, 'apikey':SUPA_KEY, 'Content-Type':'application/json' };
 }
 
+// Controle de versão (v132): a coluna `rev` é incrementada por trigger a cada UPDATE.
+// O app grava com o filtro rev=eq.<dbRev>; 0 linhas afetadas = alguém gravou antes
+// (outro aparelho, script de correção) → recarrega em vez de sobrescrever.
+// dadosCarregados=false (carga falhou) bloqueia a gravação: nunca sobrescreve a
+// nuvem com o db vazio padrão.
+var dbRev = null, dadosCarregados = false, salvando = false, salvarPend = false, ultVerifNuvem = 0;
+
 async function carregarDados(){
   for(var tentativa=1; tentativa<=2; tentativa++){
     try{
       var hdrs = await authHeaders();
-      var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=dados',{ headers:hdrs });
-      if(res.data && res.data.length>0 && res.data[0].dados){
-        var d = res.data[0].dados;
-        db = Object.assign({},db,d);
-      }
-      log('data_load', {ok:true, cfg: db.cfg});
-      return;
+      var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=dados,rev',{ headers:hdrs });
+      if(!res.data || !res.data.length) throw new Error('linha do usuário não encontrada');
+      var d = res.data[0].dados;
+      if(d) db = Object.assign({},db,d);
+      dbRev = res.data[0].rev;
+      dadosCarregados = true;
+      log('data_load', {ok:true, rev: dbRev, cfg: db.cfg});
+      return true;
     }catch(e){
       console.warn('Erro ao carregar dados (tentativa '+tentativa+'):',e);
       logError('carregarDados', e);
       if(tentativa < 2) await new Promise(function(r){setTimeout(r,1500);});
     }
   }
+  return false;
 }
 
 async function salvarNuvem(){
-  if(!currentUser) return;
+  if(!currentUser || !dadosCarregados) return;
+  if(salvando){ salvarPend = true; return; } // serializa: a próxima gravação usa o rev devolvido por esta
+  salvando = true;
   document.getElementById('saving-indicator').style.display='inline';
   try{
     var hdrs = await authHeaders();
-    await axios.patch(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id,
+    hdrs['Prefer'] = 'return=representation';
+    var res = await axios.patch(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&rev=eq.'+dbRev+'&select=rev',
       {dados:db, updated_at: new Date().toISOString()},
       {headers:hdrs}
     );
+    if(res.data && res.data.length) dbRev = res.data[0].rev;
+    else { salvarPend = false; await conflitoNuvem(); }
   }catch(e){ console.warn('Erro ao salvar:',e); logError('salvarNuvem', e); }
+  salvando = false;
   document.getElementById('saving-indicator').style.display='none';
+  if(salvarPend){ salvarPend = false; salvarNuvem(); }
 }
 
 function salvar(){
   if(!currentUser||!accessToken) return; // nunca salva antes de carregar
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(salvarNuvem, 800);
+  saveTimer = setTimeout(function(){ saveTimer = null; salvarNuvem(); }, 800);
 }
+
+// A nuvem mudou desde a última carga: descarta a alteração local pendente e
+// recarrega a versão mais recente (nunca sobrescreve o que foi gravado em outro lugar).
+async function conflitoNuvem(){
+  var revLocal = dbRev;
+  clearTimeout(saveTimer); saveTimer = null;
+  if(await carregarDados()){
+    log('save_conflict', {revLocal: revLocal, revNuvem: dbRev});
+    render();
+    toast('Seus dados foram alterados em outro lugar. Recarreguei a versão mais recente — confira e refaça a última alteração, se preciso.',6000);
+  }
+}
+
+// Ao voltar para o app: se a nuvem tem versão mais nova, recarrega antes de o usuário editar.
+async function verificarNuvem(){
+  if(!currentUser || !dadosCarregados || salvando || saveTimer) return;
+  if(Date.now() - ultVerifNuvem < 5000) return;
+  ultVerifNuvem = Date.now();
+  try{
+    var hdrs = await authHeaders();
+    var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=rev',{ headers:hdrs });
+    if(!res.data || !res.data.length || res.data[0].rev === dbRev || salvando || saveTimer) return;
+    var revAnt = dbRev;
+    if(await carregarDados()){
+      log('data_refresh', {de: revAnt, para: dbRev});
+      render();
+      toast('✓ Dados atualizados.');
+    }
+  }catch(e){ logError('verificarNuvem', e); }
+}
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible') verificarNuvem(); });
 
 // ── BACKUP (exportar / restaurar) ──
 // Exporta todo o db em memória (dados de produção já carregados) como .json.
@@ -1165,7 +1212,8 @@ function somaE(m,y){
 }
 
 // ── UI ───────────────────────────────────────────────────
-function toast(msg){var t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(function(){t.style.display='none';},2200);}
+var _toastT;
+function toast(msg,ms){var t=document.getElementById('toast');t.textContent=msg;t.style.display='block';clearTimeout(_toastT);_toastT=setTimeout(function(){t.style.display='none';},ms||2200);}
 
 function toggleUserMenu(forceClose){
   var m=document.getElementById('user-menu');
@@ -4449,7 +4497,7 @@ async function init(){
     document.getElementById('user-name').textContent = meta.full_name || meta.name || 'Usuário';
     document.getElementById('user-email').textContent = currentUser.email || '';
     await iniciarDados();
-    await carregarDados();
+    if(!(await carregarDados())) setTimeout(function(){toast('⚠ Não consegui carregar seus dados da nuvem. Nada será gravado — verifique a conexão e reabra o app.',8000);},600);
     migrarDados();
     var _rp=(!db.migParcCSV)?reprocessarParcelasFaturaCSV():null;
     db.migParcCSV=1;

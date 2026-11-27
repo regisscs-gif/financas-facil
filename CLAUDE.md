@@ -122,6 +122,13 @@ db = {
 
 `salvar()` debounces `salvarNuvem()` by 800ms. Guard: `if (!currentUser || !accessToken) return` — never saves before auth + initial load.
 
+**Versioning + history (v132, schema in `supabase/migrations/20261127000000_financas_rev_hist.sql`).** The `financas` row has a `rev` column that a `BEFORE UPDATE` trigger (`financas_versionar`) increments on every update; the same trigger copies the **previous** `dados` into `financas_hist` (at most one snapshot per user every 15 min; kept 30 days, always the latest 20; RLS: user reads own rows). The app is an optimistic-concurrency client:
+- `carregarDados()` reads `dados,rev` → `dbRev`, sets `dadosCarregados` and returns true/false. **If the load fails, `salvarNuvem` refuses to write** (init toasts a warning) — it used to save the empty default `db` over the cloud.
+- `salvarNuvem()` PATCHes with `&rev=eq.<dbRev>` + `Prefer: return=representation`; the returned `rev` becomes `dbRev`. **0 rows = someone else wrote** (another device, a correction script) → `conflitoNuvem()` reloads from the cloud, re-renders and toasts (the local pending change is dropped, never written over the newer version). Saves are **serialized** (`salvando`/`salvarPend`) so a second save waits for the first's new `rev` instead of raising a false conflict.
+- `verificarNuvem()` on `visibilitychange` (back to the app; throttled 5s, skipped while a save is pending) compares the cloud `rev` and reloads if it changed.
+- Anything writing the row outside the app (SQL, scripts) gets `rev`+history for free from the trigger; open apps pick it up on next focus/save. Restore a snapshot with `update financas set dados=(select dados from financas_hist where id=…) where user_id=…`.
+- The CLI is linked to the project (`supabase db query --linked "…"`) for schema changes and inspection.
+
 ### Render cycle
 
 `render()` calls all page renderers on every navigation and mutation. Direct DOM via `innerHTML` — no reactive framework. Always call `render()` after mutating `db`.
@@ -265,7 +272,7 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 
 1. `pertenceCiclo` must use string comparison, not Date.
 2. Call `syncFaturas()` after every mutation to `ccLancs` or `cartoes`.
-3. `salvar()` guard (`if (!currentUser || !accessToken) return`) must stay.
+3. `salvar()` guard (`if (!currentUser || !accessToken) return`) must stay. `salvarNuvem()` must keep the `rev=eq.` filter and the `dadosCarregados` guard — never a blind overwrite of the cloud row (v132).
 4. Auto-increment counters (`nid`, etc.) never decrement.
 5. `avanca()` takes 1-based month (`m1`); JS `Date` constructor takes 0-based.
 6. Modal z-index hierarchy: `.ov` = 100, `#ov-cof-cad`/`#ov-cof-mov`/`#ov-sync-item`/`#ov-sync-fixos` = 110, `#ov-confirm` = 120. Never close a modal to make room for another — raise z-index instead.

@@ -131,6 +131,68 @@ def t_save_guard(app):
     eq(d['lancs'][0]['desc'], 'C', 'PATCH com o estado final')
 
 
+def _gravacao_externa(app, desc):
+    """Simula outro aparelho / script gravando na nuvem (o trigger real incrementa rev)."""
+    import copy
+    d = copy.deepcopy(app.be.dados)
+    d['lancs'][0]['desc'] = desc
+    app.be.dados = d
+    app.be.rev += 1
+
+
+@teste('Infra', 'conflito: nuvem mudou em outro lugar → recarrega em vez de sobrescrever')
+def t_save_conflito(app):
+    app.abrir()
+    _gravacao_externa(app, 'Externo')
+    n = len(app.be.patches)
+    app.js("()=>{db.lancs[0].desc='Local';salvar();}")
+    app.esperar_toast('alterados em outro lugar')
+    eq(len(app.be.patches), n, 'não gravou por cima da versão mais nova')
+    eq(app.be.dados['lancs'][0]['desc'], 'Externo', 'nuvem intacta')
+    eq(app.db()['lancs'][0]['desc'], 'Externo', 'app recarregou a versão da nuvem')
+    rev = app.be.rev
+    app.js("()=>{db.lancs[0].desc='Depois';salvar();}")
+    d = app.salvo()
+    eq(d['lancs'][0]['desc'], 'Depois', 'próxima alteração grava normalmente')
+    eq(app.be.rev, rev + 1, 'rev avançou')
+    eq(app.js('()=>dbRev'), app.be.rev, 'app acompanha o rev devolvido')
+
+
+@teste('Infra', 'gravações em sequência rápida não geram conflito falso')
+def t_save_serial(app):
+    app.abrir()
+    n = len(app.be.patches)
+    app.js("()=>{db.lancs[0].desc='X';salvarNuvem();db.lancs[0].desc='Y';salvarNuvem();}")
+    app.page.wait_for_function('()=>!salvando&&!salvarPend', timeout=5000)
+    eq(len(app.be.patches), n + 2, 'a 2ª gravação esperou a 1ª e usou o rev novo')
+    eq(app.be.dados['lancs'][0]['desc'], 'Y', 'estado final gravado')
+    check('outro lugar' not in app.texto('#toast'), 'sem aviso de conflito')
+
+
+@teste('Infra', 'ao voltar para o app, recarrega se a nuvem tem versão mais nova')
+def t_save_visibilidade(app):
+    app.abrir()
+    app.nav('lanc')
+    _gravacao_externa(app, 'Mercado editado fora')
+    app.js("()=>document.dispatchEvent(new Event('visibilitychange'))")
+    app.esperar_toast('Dados atualizados')
+    check(linha(app, '#pg-lanc', 'Mercado editado fora').count() == 1, 'lista mostra o dado novo')
+    n = len(app.be.patches)
+    app.js("()=>{ultVerifNuvem=0;document.dispatchEvent(new Event('visibilitychange'));}")
+    app.page.wait_for_timeout(500)
+    eq(len(app.be.patches), n, 'sem mudança na nuvem: nada recarregado nem gravado')
+
+
+@teste('Infra', 'falha ao carregar: avisa e nunca grava o db vazio por cima da nuvem')
+def t_load_falha(app):
+    app.be.falhar_get = True
+    app.abrir()
+    app.esperar_toast('Não consegui carregar', timeout=8000)
+    app.js("()=>{db.lancs.push({id:999,desc:'x',val:1,data:'2026-11-01',cat:'Outros',tipo:'e',sub:'av'});salvar();}")
+    app.page.wait_for_timeout(1200)
+    eq(app.be.patches, [], 'nenhum PATCH')
+
+
 @teste('Infra', 'navegação entre todas as abas e regra de visibilidade do +')
 def t_nav(app):
     app.abrir()

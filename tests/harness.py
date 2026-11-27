@@ -64,6 +64,8 @@ class Backend:
         self.dados = copy.deepcopy(dados)
         self.patches = []          # cada PATCH recebido (dict 'dados')
         self.gets = 0
+        self.rev = 0               # coluna rev (o trigger real incrementa a cada UPDATE)
+        self.falhar_get = False    # simula falha de rede na carga
         self.pluggy = pluggy or {'item': {'id': 'item-1', 'status': 'UPDATED', 'connector': 'Itaú'},
                                  'accounts': [], 'transactions': []}
         self.sync_calls = []
@@ -110,15 +112,23 @@ def install_routes(ctx, be):
             return route.fulfill(status=200, json=USER)
         if '/rest/v1/financas' in url:
             if req.method == 'GET':
+                if be.falhar_get:
+                    return route.fulfill(status=500, body='')
                 be.gets += 1
-                return route.fulfill(status=200, json=[{'dados': be.dados}])
+                if 'select=rev' in url:
+                    return route.fulfill(status=200, json=[{'rev': be.rev}])
+                return route.fulfill(status=200, json=[{'dados': be.dados, 'rev': be.rev}])
             if req.method == 'POST':
                 return route.fulfill(status=201, body='')
             if req.method == 'PATCH':
+                m = re.search(r'[?&]rev=eq\.(\d+)', url)
+                if m and int(m.group(1)) != be.rev:
+                    return route.fulfill(status=200, json=[])   # filtro não casou: 0 linhas
                 body = json.loads(req.post_data or '{}')
                 be.patches.append(body.get('dados'))
                 be.dados = body.get('dados')
-                return route.fulfill(status=204, body='')
+                be.rev += 1
+                return route.fulfill(status=200, json=[{'rev': be.rev}])
         if '/functions/v1/connect-token' in url:
             return route.fulfill(status=200, json={'accessToken': 'tok-teste'})
         if '/functions/v1/sync-transactions' in url:

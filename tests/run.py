@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Roda os testes do FinançasFácil: primeiro os do core/ (Node, segundos), depois a suíte E2E.
+"""Roda os testes do FinançasFácil: core/ (Node, dois fusos), Edge Functions (Deno) e a suíte E2E.
 
-  python3 tests/run.py              # tudo (core/ em dois fusos + E2E)
-  python3 tests/run.py --core       # só os testes do core/
+  python3 tests/run.py              # tudo
+  python3 tests/run.py --core       # só os rápidos: core/ + Edge Functions
   python3 tests/run.py -k cartão    # só testes cujo nome contém "cartão"
   python3 tests/run.py --headed     # mostra o navegador
   python3 tests/run.py -x           # para na primeira falha
@@ -30,16 +30,32 @@ def testes_core():
     return ok
 
 
+def testes_funcoes():
+    """deno test tests/api/ — Edge Functions com Supabase/Pluggy simulados (copia o core/ antes)."""
+    raiz = os.path.dirname(AQUI)
+    r = subprocess.run([os.path.join(raiz, 'tools', 'funcoes.sh'), 'check'], capture_output=True, text=True)
+    if r.returncode != 0:
+        print('funções: deno check falhou\n' + r.stdout[-3000:] + r.stderr[-3000:])
+        return False
+    r = subprocess.run(['deno', 'test', '--allow-env', '--allow-read', '--quiet', os.path.join(AQUI, 'api')],
+                       capture_output=True, text=True, env=dict(os.environ, NO_COLOR='1'))
+    fim = [l for l in (r.stdout + r.stderr).splitlines() if ' passed ' in l]
+    print('funções (deno): %s' % (fim[-1].strip() if fim else 'sem resumo'))
+    if r.returncode != 0:
+        print(r.stdout[-5000:], r.stderr[-3000:])
+    return r.returncode == 0
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('-k', dest='filtro')
     ap.add_argument('--headed', action='store_true')
     ap.add_argument('-x', dest='parar', action='store_true')
-    ap.add_argument('--core', action='store_true', help='só os testes do core/')
+    ap.add_argument('--core', action='store_true', help='só os testes rápidos (core/ + Edge Functions)')
     a = ap.parse_args()
     ok = True
     if not a.filtro:
-        ok = testes_core()
+        ok = testes_core() and testes_funcoes()
         if a.core or (a.parar and not ok):
             sys.exit(0 if ok else 1)
     ok = harness.rodar(a.filtro, a.headed, a.parar) and ok

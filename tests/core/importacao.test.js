@@ -251,3 +251,20 @@ test('pendentes: linhas novas sem o que já existe; remontagem igual à sync dir
   db.pluggyIgnored = {a:{}};
   eq(core.pendentesJaResolvidos(linhas, core.indicesSync(db).existing), ['a']);
 });
+
+// ── o que sincronizar (app e sync agendada) ──
+test('janelaSync: última sync − recuo (padrão 10, limitado a 0–90); 90 dias na primeira vez', () => {
+  eq(core.janelaSync(novoDb({pluggyLastSync:'2026-11-20'}), '2026-11-26'), '2026-11-10');
+  eq(core.janelaSync(novoDb({pluggyLastSync:'2026-11-20', pluggyBufferDias:0}), '2026-11-26'), '2026-11-20');
+  eq(core.janelaSync(novoDb({pluggyLastSync:'2026-11-20', pluggyBufferDias:500}), '2026-11-26'), '2026-08-22');
+  eq(core.janelaSync(novoDb(), '2026-11-26'), '2026-08-28');
+});
+
+test('contasImportaveis e prepararContas', () => {
+  const db = novoDb({pluggyItemNames:{'item-1':'Meu Itaú'}, pluggyAccs:{
+    a:{tipo:'BANK', incluir:true, configurado:true, nome:'Itaú PF'}, b:{tipo:'BANK', incluir:false, configurado:true},
+    c:{tipo:'CREDIT', ccId:7, configurado:true}, d:{tipo:'CREDIT', ccId:'ignore', configurado:true}, e:{tipo:'BANK', incluir:true}}});
+  eq(core.contasImportaveis(db), ['a', 'c']);
+  const accs = core.prepararContas(db, 'item-1', {connector:'Itaú'}, [{id:'a', type:'BANK'}, {id:'c', type:'CREDIT'}]);
+  eq(accs.map(x => [x.banco, x.plItemId]), [['Itaú PF', 'item-1'], ['Meu Itaú', 'item-1']]);
+});

@@ -1,4 +1,4 @@
-var CACHE = 'ff-v137';
+var CACHE = 'ff-v138';
 // Arquivos do core/ (regras) — mesma lista de CORE_ARQS no index.html (um teste confere).
 var CORE = ['index', 'datas', 'ciclo', 'fixos', 'cartoes', 'parcelas', 'resumos', 'categorias', 'importacao', 'migracoes', 'comandos'];
 var VER = CACHE.replace('ff-', '');

@@ -11,7 +11,7 @@
 // fx = 'gid|mk' do fixo que ele pagou (fxSrc: 'regra' aprendida · 'auto' valor exato único ·
 // 'manual'). fixosSup = fixos dos ciclos que vieram da conta ({gid,mk,desc,val,cat,tipo,fora}).
 
-import {pad} from './datas.js';
+import {pad,addDiasStr} from './datas.js';
 import {cfgComAncoras,cicloMesKey,ancorasMarcadas,gravarAncoras} from './ciclo.js';
 import {fixosVigentes} from './fixos.js';
 import {dkNorm,ccParcKey,ccParcKeyParts} from './parcelas.js';
@@ -51,6 +51,27 @@ export function regraKey(desc){
   var s=dkNorm(desc).replace(/^(pagamento de |pagto |pag )?(pix qr ?code|qr ?code pix|pix|boleto|ted|doc|tef)( enviad[oa]| recebid[oa])?\s+/,'');
   s=s.replace(/[^a-z ]+/g,' ').replace(/\s+/g,' ').trim();
   return s.split(' ').slice(0,3).join(' ');
+}
+
+// ── O que sincronizar (app e sync agendada aplicam as mesmas regras) ──
+export const SYNC_BUFFER_PADRAO=10; // recuo padrão (dias) p/ pegar lançamentos que o Open Finance adiciona com atraso
+export function syncBufferDias(db){var n=(db.pluggyBufferDias==null)?SYNC_BUFFER_PADRAO:db.pluggyBufferDias;return Math.max(0,Math.min(90,n|0));}
+// Data "a partir de": última sync menos o recuo (capta retroativos; importados/ignorados são
+// deduzidos por plId), ou 90 dias atrás na primeira vez.
+export function janelaSync(db,hoje){
+  return db.pluggyLastSync?addDiasStr(db.pluggyLastSync,-syncBufferDias(db)):addDiasStr(hoje,-90);
+}
+// Contas Pluggy configuradas para importar (BANK incluir / CREDIT com cartão != ignore).
+export function contasImportaveis(db){
+  var accs=db.pluggyAccs||{};
+  return Object.keys(accs).filter(function(k){var a=accs[k];if(!a||!a.configurado)return false;return a.tipo==='CREDIT'?a.ccId!=='ignore':!!a.incluir;});
+}
+// Marca cada conta devolvida pela sync com o banco (nome da conexão ou o que o usuário deu à
+// conta) e o item de origem — usados para criar a conta do app e agrupar a triagem.
+export function prepararContas(db,itemId,item,accounts){
+  var banco=(db.pluggyItemNames&&db.pluggyItemNames[itemId])||(item&&item.connector)||'Banco';
+  (accounts||[]).forEach(function(a){var cfg=(db.pluggyAccs||{})[a.id]||{};a.banco=(a.type!=='CREDIT'&&cfg.nome)?cfg.nome:banco;a.plItemId=itemId;});
+  return accounts;
 }
 
 // Índices do que já existe: plIds consumidos/ignorados e chaves data+valor (→ descrição).

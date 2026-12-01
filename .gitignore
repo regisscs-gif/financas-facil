@@ -10,3 +10,4 @@ supabase/.temp/
 tests/.cache/
 __pycache__/
 tools/.dados/
+supabase/functions/_shared/core/

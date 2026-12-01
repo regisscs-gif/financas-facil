@@ -633,7 +633,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v137';
+var APP_VERSION = 'v138';
 
 var currentUser = null;
 var accessToken = null;
@@ -1873,7 +1873,7 @@ function onBancoConectado(itemData){
   var def=(item.connector&&item.connector.name)||'Banco';
   db.pluggyItemNames[itemId]=(prompt('Nome deste banco/conexão:',def)||def).trim()||def;
   log('pluggy_item',{itemId:itemId,connector:item.connector&&item.connector.name,nome:db.pluggyItemNames[itemId]});
-  salvar();
+  salvarAgora(); // já: a sync-transactions só aceita itens gravados na conta de quem pede
   toast('✓ Banco "'+db.pluggyItemNames[itemId]+'" conectado! Clique em 🔄 Sincronizar.');
   if((db.pluggyItems||[]).length>1)toast('⚠️ Você tem '+db.pluggyItems.length+' conexões. Se reconectou o mesmo banco, remova as duplicadas em ⚙️ Configurar contas & cartões (botão ✕).');
 }
@@ -2012,16 +2012,9 @@ function salvarConfigImport(){
 // Puxa contas + transações do(s) item(ns) Pluggy conectado(s) e mostra um PREVIEW.
 // NÃO mescla nada ainda — fase de validação do formato real.
 // Data "a partir de" padrão: marca d'água da última sync, ou hoje−90d na 1ª vez.
-var SYNC_BUFFER_PADRAO=10; // recuo padrão (dias) p/ pegar lançamentos que o Open Finance adiciona com atraso
-function syncBufferDias(){var n=(db.pluggyBufferDias==null)?SYNC_BUFFER_PADRAO:db.pluggyBufferDias;return Math.max(0,Math.min(90,n|0));}
-function syncFromDefault(){
-  if(db.pluggyLastSync){
-    // recua o buffer a partir da última sync: capta transações retroativas sem re-perguntar
-    // (ignorados já ficam em db.pluggyIgnored e importados são deduzados por plId).
-    var d=new Date(db.pluggyLastSync+'T12:00:00');d.setDate(d.getDate()-syncBufferDias());return d.toISOString().slice(0,10);
-  }
-  var d=new Date();d.setDate(d.getDate()-90);return d.toISOString().slice(0,10);
-}
+// Janela, recuo e contas importáveis: core/importacao.js (as mesmas regras da sync agendada).
+function syncBufferDias(){return core.syncBufferDias(db);}
+function syncFromDefault(){return core.janelaSync(db,hoje());}
 // Salva o recuo configurado e re-preenche o campo de data + dica.
 function onSyncBuffer(){
   var el=document.getElementById('sync-buffer');if(!el)return;
@@ -2098,8 +2091,7 @@ async function sincronizarBanco(){
   var items=(db.pluggyItems||[]);
   if(!items.length){toast('Conecte um banco primeiro (🔗 Conectar banco).');return;}
   // Exige configuração: só importa contas configuradas (BANK incluir / CREDIT != ignore).
-  var accs=db.pluggyAccs||{};
-  var importable=Object.keys(accs).filter(function(k){var a=accs[k];if(!a||!a.configurado)return false;return a.tipo==='CREDIT'?a.ccId!=='ignore':!!a.incluir;});
+  var importable=core.contasImportaveis(db);
   if(!importable.length){toast('Configure o que importar primeiro (⚙️ Configurar contas & cartões).');abrirConfigImport();return;}
   toast('Buscando transações...');
   try{
@@ -2124,8 +2116,7 @@ async function sincronizarBanco(){
       });
       if(d.error){toast('Erro: '+(d.detail||d.error));return;}
       if(d.item)all.item=d.item;
-      var banco=(db.pluggyItemNames&&db.pluggyItemNames[items[i]])||(d.item&&d.item.connector)||'Banco';
-      (d.accounts||[]).forEach(function(a){var cfg=(db.pluggyAccs||{})[a.id]||{};a.banco=(a.type!=='CREDIT'&&cfg.nome)?cfg.nome:banco;a.plItemId=items[i];});
+      core.prepararContas(db,items[i],d.item,d.accounts);
       all.accounts=all.accounts.concat(d.accounts||[]);
       all.transactions=all.transactions.concat(d.transactions||[]);
     }

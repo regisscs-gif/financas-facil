@@ -76,6 +76,7 @@ class Backend:
         self.sync_calls = []
         self.pendentes = {}        # tabela pendentes: pl_id → linha
         self.falhar_pendentes = False
+        self.api_clientes = []     # tabela api_clientes (chaves da API)
 
     def ultimo_salvo(self):
         return self.patches[-1] if self.patches else None
@@ -156,6 +157,19 @@ def install_routes(ctx, be):
                 for i in ids:
                     if i in be.pendentes:
                         be.pendentes[i].update(body)
+                return route.fulfill(status=204, body='')
+        if '/rest/v1/api_clientes' in url:
+            if req.method == 'GET':
+                return route.fulfill(status=200, json=[{k: v for k, v in c.items() if k != 'token_hash'} for c in be.api_clientes])
+            if req.method == 'POST':
+                c = json.loads(req.post_data or '{}')
+                be.api_clientes.append(dict(c, id='k%d' % (len(be.api_clientes) + 1), criado_em='2026-11-26T12:00:00Z', ultimo_uso=None, revogado_em=None))
+                return route.fulfill(status=201, body='')
+            if req.method == 'PATCH':
+                cid = re.search(r'[?&]id=eq\.([^&]+)', url).group(1)
+                for c in be.api_clientes:
+                    if c['id'] == cid:
+                        c.update(json.loads(req.post_data or '{}'))
                 return route.fulfill(status=204, body='')
         if '/functions/v1/connect-token' in url:
             return route.fulfill(status=200, json={'accessToken': 'tok-teste'})

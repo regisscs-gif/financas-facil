@@ -1,6 +1,64 @@
 // core/categorias.js — uso e reescrita de categorias em todas as fontes e meses.
 // sub='fat' fica de fora: a categoria dele é fixa ('Cartão de Crédito'), regerada por syncFaturas.
 
+// Emoji por nome de categoria (o app mostra; a API devolve em /v1/categorias).
+export const EMO={
+  // Receitas
+  'Salário':'💰','Salario':'💰','Renda':'💰','Renda Extra':'💼',
+  'Freelance':'💻','Consultoria':'💼','Serviço Prestado':'💼',
+  'Investimentos':'📈','Dividendos':'📊','Rendimentos':'📊',
+  'Aluguel Recebido':'🏘️','Bônus':'🎁','Bonus':'🎁','Reembolso':'🔄',
+  // Moradia
+  'Moradia':'🏠','Aluguel':'🏠','Condomínio':'🏢','Condominio':'🏢',
+  'IPTU':'🏛️','Financiamento':'🏦','Hipoteca':'🏦',
+  'Luz':'💡','Energia':'💡','Água':'💧','Agua':'💧',
+  'Gás':'🔥','Gas':'🔥','Internet':'🌐','TV':'📺',
+  'Manutenção':'🔧','Manutencao':'🔧','Reforma':'🔨',
+  // Alimentação
+  'Alimentação':'🍔','Alimentacao':'🍔','Supermercado':'🛒','Mercado':'🛒',
+  'Restaurante':'🍽️','Lanchonete':'🌮','Delivery':'🛵',
+  'Padaria':'🥐','Café':'☕','Cafe':'☕','Bar':'🍺','Bebidas':'🍺',
+  // Transporte
+  'Transporte':'🚗','Combustível':'⛽','Combustivel':'⛽','Gasolina':'⛽',
+  'Uber':'🚕','Táxi':'🚕','Taxi':'🚕','Pedágio':'🛣️','Pedagio':'🛣️',
+  'Estacionamento':'🅿️','Ônibus':'🚌','Onibus':'🚌','Metrô':'🚇','Metro':'🚇',
+  'Moto':'🏍️','Bicicleta':'🚲','Sem Parar':'🛣️',
+  // Saúde
+  'Saúde':'💊','Saude':'💊','Farmácia':'💊','Farmacia':'💊',
+  'Médico':'🏥','Medico':'🏥','Dentista':'🦷','Plano de Saúde':'🏥',
+  'Academia':'🏋️','Psicólogo':'🧠','Psicologo':'🧠','Exame':'🔬',
+  // Educação
+  'Educação':'📚','Educacao':'📚','Curso':'🎓','Livros':'📖',
+  'Faculdade':'🏫','Escola':'🏫','Treinamento':'🎓',
+  // Lazer
+  'Lazer':'🎉','Entretenimento':'🎬','Cinema':'🎬','Shows':'🎵','Música':'🎵',
+  'Streaming':'📺','Games':'🎮','Viagem':'✈️','Hotel':'🏨',
+  'Esporte':'⚽','Passeio':'🌳','Festa':'🎊',
+  // Vestuário / Beleza
+  'Vestuário':'👕','Vestuario':'👕','Roupas':'👗','Calçados':'👟','Calcados':'👟',
+  'Beleza':'💄','Higiene':'🧴','Cabeleireiro':'💇','Barbearia':'✂️',
+  // Assinaturas / Digital
+  'Assinaturas':'📱','Assinatura':'📱','Celular':'📱','Telefone':'📱',
+  // Impostos / Seguros
+  'Impostos':'📋','Imposto':'📋','Taxas':'📋','IOF':'📋',
+  'Seguro':'🛡️','Seguros':'🛡️',
+  // Pet
+  'Pet':'🐾','Animais':'🐾','Veterinário':'🐾','Veterinario':'🐾',
+  // Presentes / Doações
+  'Presente':'🎁','Presentes':'🎁','Doação':'❤️','Doacao':'❤️',
+  // Outros / CC
+  'Outros':'📦','Cartão de Crédito':'💳',
+};
+
+// Emoji de uma categoria: nome exato, senão a primeira chave (≥4 letras) contida no nome.
+export function emo(c){
+  if(!c)return'📁';
+  if(EMO[c])return EMO[c];
+  var cl=c.toLowerCase(),keys=Object.keys(EMO);
+  for(var i=0;i<keys.length;i++){var k=keys[i].toLowerCase();if(k.length>=4&&cl.includes(k))return EMO[keys[i]];}
+  return'📁';
+}
+
 export function catsDoTipo(db,t){return t==='r'?(db.catsR||[]):(db.catsE||[]);}
 
 // Quantos registros usam a categoria (lançamentos, cartão, fixos e ocorrências de edição).

@@ -1332,6 +1332,35 @@ def t_cfg_backup(app):
     eq([l['desc'] for l in app.be.ultimo_salvo()['lancs']], ['Restaurado'], 'dados substituídos na nuvem')
 
 
+@teste('Config', 'chaves da API: cria mostrando o token uma vez (só o hash vai p/ a nuvem) e revoga')
+def t_cfg_api_chaves(app):
+    import hashlib
+    app.abrir()
+    app.nav('cfg')
+    app.page.wait_for_selector('#api-chaves:has-text("Nenhuma chave ativa")')
+    app.page.click('button:has-text("Criar chave")')
+    app.esperar_toast('Dê um nome')
+    eq(app.be.api_clientes, [], 'sem nome não cria')
+    app.page.fill('#api-nome', 'smith <b>')
+    app.page.click('button:has-text("Criar chave")')
+    app.esperar_modal('ov-api-token')
+    token = app.texto('#api-token-txt').strip()
+    check(re.fullmatch(r'ff_[0-9a-f]{64}', token), 'formato do token: %r' % token)
+    c = app.be.api_clientes[0]
+    eq(c['token_hash'], hashlib.sha256(token.encode()).hexdigest(), 'só o SHA-256 é gravado')
+    check(token not in json.dumps(app.be.api_clientes), 'token em claro nunca vai p/ a nuvem')
+    eq((c['nome'], c['escopos'], c['user_id']), ('smith <b>', ['ler'], app.js('()=>currentUser.id')), 'nome, escopo só leitura, dono')
+    app.page.click('#ov-api-token button:has-text("Fechar")')
+    eq(app.texto('#api-token-txt'), '', 'token some da tela ao fechar')
+    app.page.wait_for_selector('#api-chaves:has-text("smith <b>")')
+    check(app.page.locator('#api-chaves b').count() == 0, 'nome escapado (escHtml)')
+    app.page.click('#api-chaves button:has-text("Revogar")')
+    app.confirmar()
+    app.esperar_toast('Chave revogada')
+    check(app.be.api_clientes[0]['revogado_em'], 'revogado_em preenchido')
+    app.page.wait_for_selector('#api-chaves:has-text("Nenhuma chave ativa")')
+
+
 @teste('Config', 'restaurar arquivo inválido é recusado sem alterar dados')
 def t_cfg_backup_invalido(app):
     app.abrir()

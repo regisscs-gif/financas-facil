@@ -4,6 +4,7 @@
 #   tools/funcoes.sh check            # copia o core/ e roda deno check em todas as funções
 #   tools/funcoes.sh deploy <nome>    # check + publica (sync-agendada e api sem verify_jwt: têm auth própria)
 #   tools/funcoes.sh segredo          # gera/troca o segredo do agendador (secrets da função + Vault)
+#   tools/funcoes.sh versao           # informa à api a versão do app em produção (APP_VERSION do index.html)
 #
 # O core/ (regras) é a fonte única; supabase/functions/_shared/core/ é uma CÓPIA gerada aqui
 # (gitignored) porque o deploy só empacota o que está dentro de supabase/functions/.
@@ -45,5 +46,10 @@ case "${1:-}" in
       else perform vault.create_secret('$s', 'sync_agendada_secret'); end if; end \$\$;" >/dev/null
     echo "✓ segredo do agendador gerado (secrets da função + Vault). O valor não é exibido."
     ;;
-  *) sed -n '2,9p' "$0"; exit 1 ;;
+  versao)
+    v="$(sed -n "s/^var APP_VERSION = '\(v[0-9]*\)';.*/\1/p" index.html)"
+    supabase secrets set --project-ref "$REF" APP_VERSION="$v" >/dev/null
+    echo "✓ APP_VERSION=$v nas Edge Functions"
+    ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

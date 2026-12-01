@@ -341,6 +341,13 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
       <button class="sbtn" style="margin-top:8px;background:#22263a" onclick="document.getElementById('backup-file').click()">⬆️ Restaurar de arquivo</button>
       <input type="file" id="backup-file" accept="application/json,.json" style="display:none" onchange="restaurarBackup(this)">
     </div>
+    <div class="card">
+      <div style="font-size:15px;font-weight:700;margin-bottom:4px">🔑 Chaves da API</div>
+      <div style="font-size:11px;color:#7b80a0;margin-bottom:10px">Para programas seus (ex.: um assistente) consultarem seus dados. Cada chave só lê esta conta, não altera nada. Revogue a que não usar mais.</div>
+      <div id="api-chaves"></div>
+      <input id="api-nome" maxlength="40" placeholder="Nome do cliente (ex.: smith)" style="margin-top:6px">
+      <button class="sbtn" style="margin-top:8px" onclick="criarChaveApi()">＋ Criar chave (só leitura)</button>
+    </div>
   </div>
 
   <div id="fab-menu" style="display:none">
@@ -607,6 +614,16 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
 <div class="ov" id="ov-sync-item"><div class="mod" id="sync-item-content"></div></div>
 <div class="ov" id="ov-sync-fixos"><div class="mod" id="sync-fixos-content"></div></div>
 
+<div class="ov" id="ov-api-token">
+  <div class="mod" style="max-width:520px">
+    <h3>🔑 Chave criada</h3>
+    <div style="font-size:12px;color:#fbbf24;margin-bottom:8px">Copie agora e guarde no programa que vai usá-la. Ela <b>não</b> aparece de novo — se perder, revogue e crie outra.</div>
+    <div id="api-token-txt" style="font-family:monospace;font-size:12px;word-break:break-all;background:#0f1117;border:1px solid #2a2f4a;border-radius:8px;padding:10px;user-select:all"></div>
+    <button class="sbtn" style="margin-top:10px" onclick="copiarTokenApi()">📋 Copiar chave</button>
+    <button class="cbtn" onclick="fecharTokenApi()">Fechar</button>
+  </div>
+</div>
+
 <div class="ov" id="ov-ignorados">
   <div class="mod" style="max-width:520px">
     <h3>🚫 Registros ignorados</h3>
@@ -633,7 +650,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v138';
+var APP_VERSION = 'v139';
 
 var currentUser = null;
 var accessToken = null;
@@ -910,61 +927,8 @@ var confirmCb=null,confirmCb2=null;
 
 var MESES=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 var MABR=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
-var EMO={
-  // Receitas
-  'Salário':'💰','Salario':'💰','Renda':'💰','Renda Extra':'💼',
-  'Freelance':'💻','Consultoria':'💼','Serviço Prestado':'💼',
-  'Investimentos':'📈','Dividendos':'📊','Rendimentos':'📊',
-  'Aluguel Recebido':'🏘️','Bônus':'🎁','Bonus':'🎁','Reembolso':'🔄',
-  // Moradia
-  'Moradia':'🏠','Aluguel':'🏠','Condomínio':'🏢','Condominio':'🏢',
-  'IPTU':'🏛️','Financiamento':'🏦','Hipoteca':'🏦',
-  'Luz':'💡','Energia':'💡','Água':'💧','Agua':'💧',
-  'Gás':'🔥','Gas':'🔥','Internet':'🌐','TV':'📺',
-  'Manutenção':'🔧','Manutencao':'🔧','Reforma':'🔨',
-  // Alimentação
-  'Alimentação':'🍔','Alimentacao':'🍔','Supermercado':'🛒','Mercado':'🛒',
-  'Restaurante':'🍽️','Lanchonete':'🌮','Delivery':'🛵',
-  'Padaria':'🥐','Café':'☕','Cafe':'☕','Bar':'🍺','Bebidas':'🍺',
-  // Transporte
-  'Transporte':'🚗','Combustível':'⛽','Combustivel':'⛽','Gasolina':'⛽',
-  'Uber':'🚕','Táxi':'🚕','Taxi':'🚕','Pedágio':'🛣️','Pedagio':'🛣️',
-  'Estacionamento':'🅿️','Ônibus':'🚌','Onibus':'🚌','Metrô':'🚇','Metro':'🚇',
-  'Moto':'🏍️','Bicicleta':'🚲','Sem Parar':'🛣️',
-  // Saúde
-  'Saúde':'💊','Saude':'💊','Farmácia':'💊','Farmacia':'💊',
-  'Médico':'🏥','Medico':'🏥','Dentista':'🦷','Plano de Saúde':'🏥',
-  'Academia':'🏋️','Psicólogo':'🧠','Psicologo':'🧠','Exame':'🔬',
-  // Educação
-  'Educação':'📚','Educacao':'📚','Curso':'🎓','Livros':'📖',
-  'Faculdade':'🏫','Escola':'🏫','Treinamento':'🎓',
-  // Lazer
-  'Lazer':'🎉','Entretenimento':'🎬','Cinema':'🎬','Shows':'🎵','Música':'🎵',
-  'Streaming':'📺','Games':'🎮','Viagem':'✈️','Hotel':'🏨',
-  'Esporte':'⚽','Passeio':'🌳','Festa':'🎊',
-  // Vestuário / Beleza
-  'Vestuário':'👕','Vestuario':'👕','Roupas':'👗','Calçados':'👟','Calcados':'👟',
-  'Beleza':'💄','Higiene':'🧴','Cabeleireiro':'💇','Barbearia':'✂️',
-  // Assinaturas / Digital
-  'Assinaturas':'📱','Assinatura':'📱','Celular':'📱','Telefone':'📱',
-  // Impostos / Seguros
-  'Impostos':'📋','Imposto':'📋','Taxas':'📋','IOF':'📋',
-  'Seguro':'🛡️','Seguros':'🛡️',
-  // Pet
-  'Pet':'🐾','Animais':'🐾','Veterinário':'🐾','Veterinario':'🐾',
-  // Presentes / Doações
-  'Presente':'🎁','Presentes':'🎁','Doação':'❤️','Doacao':'❤️',
-  // Outros / CC
-  'Outros':'📦','Cartão de Crédito':'💳',
-};
-
-function emo(c){
-  if(!c)return'📁';
-  if(EMO[c])return EMO[c];
-  var cl=c.toLowerCase(),keys=Object.keys(EMO);
-  for(var i=0;i<keys.length;i++){var k=keys[i].toLowerCase();if(k.length>=4&&cl.includes(k))return EMO[keys[i]];}
-  return'📁';
-}
+// Emoji por nome de categoria: core/categorias.js.
+function emo(c){return core.emo(c);}
 function pad(n){return core.pad(n);}
 function fmt(v){return 'R$ '+Math.abs(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function hoje(){var d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
@@ -1143,7 +1107,7 @@ document.querySelectorAll('.nb').forEach(function(b){
     fecharFabMenu();
     document.getElementById('fab').style.display=(curPg==='lanc'||curPg==='fix'||curPg==='cc')?'flex':'none';
     if(curPg==='cc')voltarCartoes();
-    if(curPg==='cfg'){renderCfg();renderLog();}
+    if(curPg==='cfg'){renderCfg();renderLog();renderChavesApi();}
     render();
     window.scrollTo(0,0);
   });
@@ -2171,6 +2135,59 @@ async function resolverPendentes(ids,resolucao){
     return true;
   }catch(e){logError('resolverPendentes',e);return false;}
 }
+// ── CHAVES DA API ──
+// Clientes externos (Edge Function `api`, contrato em API.md). O token é gerado aqui, mostrado uma
+// única vez e só o SHA-256 vai para a tabela api_clientes (RLS: o dono lista, cria e revoga).
+var API_URL=SUPA_URL+'/rest/v1/api_clientes',apiTokenNovo='';
+async function sha256Hex(txt){
+  var h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(txt));
+  return Array.from(new Uint8Array(h)).map(function(b){return b.toString(16).padStart(2,'0');}).join('');
+}
+async function renderChavesApi(){
+  var el=document.getElementById('api-chaves');if(!el||!currentUser)return;
+  try{
+    var hdrs=await authHeaders();
+    var res=await axios.get(API_URL+'?user_id=eq.'+currentUser.id+'&select=id,nome,escopos,criado_em,ultimo_uso,revogado_em&order=criado_em',{headers:hdrs});
+    var ativas=(res.data||[]).filter(function(c){return !c.revogado_em;});
+    var dt=function(t){return t?new Date(t).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'nunca';};
+    el.innerHTML=ativas.length?ativas.map(function(c){
+      return '<div class="it" style="padding:8px 10px"><div style="flex:1;min-width:0"><div style="font-weight:600">'+escHtml(c.nome)+'</div>'
+        +'<div style="font-size:11px;color:#7b80a0">'+escHtml((c.escopos||[]).join(', '))+' · último uso: '+dt(c.ultimo_uso)+'</div></div>'
+        +'<button class="cbtn" style="width:auto;margin:0;padding:6px 10px;color:#f87171" onclick="revogarChaveApi(\''+c.id+'\')">Revogar</button></div>';
+    }).join(''):'<div style="font-size:12px;color:#7b80a0;margin-bottom:4px">Nenhuma chave ativa.</div>';
+  }catch(e){logError('renderChavesApi',e);el.innerHTML='<div style="font-size:12px;color:#f87171">Não consegui carregar as chaves.</div>';}
+}
+async function criarChaveApi(){
+  var nome=(document.getElementById('api-nome').value||'').trim();
+  if(!nome){toast('Dê um nome à chave (ex.: smith).');return;}
+  var b=new Uint8Array(32);crypto.getRandomValues(b);
+  var token='ff_'+Array.from(b).map(function(x){return x.toString(16).padStart(2,'0');}).join('');
+  try{
+    var hdrs=await authHeaders();hdrs['Prefer']='return=minimal';
+    await axios.post(API_URL,{user_id:currentUser.id,nome:nome.slice(0,40),token_hash:await sha256Hex(token),escopos:['ler']},{headers:hdrs});
+  }catch(e){logError('criarChaveApi',e);toast('⚠ Não consegui criar a chave.');return;}
+  log('api_chave_criada',{nome:nome});
+  document.getElementById('api-nome').value='';
+  apiTokenNovo=token;
+  document.getElementById('api-token-txt').textContent=token;
+  document.getElementById('ov-api-token').classList.add('on');
+  renderChavesApi();
+}
+function copiarTokenApi(){
+  navigator.clipboard.writeText(apiTokenNovo).then(function(){toast('✓ Chave copiada.');},function(){toast('Selecione e copie o texto da chave.');});
+}
+function fecharTokenApi(){apiTokenNovo='';document.getElementById('api-token-txt').textContent='';fechar('ov-api-token');}
+function revogarChaveApi(id){
+  confirmar('Revogar esta chave? O programa que a usa perde o acesso na hora.',async function(){
+    try{
+      var hdrs=await authHeaders();
+      await axios.patch(API_URL+'?user_id=eq.'+currentUser.id+'&id=eq.'+encodeURIComponent(id),{revogado_em:new Date().toISOString()},{headers:hdrs});
+      log('api_chave_revogada',{id:id});toast('✓ Chave revogada.');
+    }catch(e){logError('revogarChaveApi',e);toast('⚠ Não consegui revogar a chave.');}
+    renderChavesApi();
+  });
+}
+
 // Aviso no dashboard: quantas transações esperam classificação.
 async function atualizarPendentesBadge(){
   if(!currentUser||!dadosCarregados)return;

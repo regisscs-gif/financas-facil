@@ -13,7 +13,6 @@ export class Nuvem {
   pluggy = { accounts: {} as Record<string, any[]>, transactions: {} as Record<string, any[]>, items: {} as Record<string, any> };
   chamadas: string[] = [];
   apiClientes: Linha[] = [];
-  idem: Linha[] = [];
 
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const req = input instanceof Request ? input : new Request(String(input), init);
@@ -74,6 +73,7 @@ export class Nuvem {
       }
       if (metodo === "GET") {
         let rows = this.pendentes.filter((p) => p.user_id === u);
+        if (q.get("select")?.includes("pl_id,conta,transacao")) rows = rows.map((p) => p); // mesmo formato
         if (q.get("resolvido_em") === "is.null") rows = rows.filter((p) => !p.resolvido_em);
         return j(rows);
       }
@@ -83,6 +83,14 @@ export class Nuvem {
         this.pendentes.filter((p) => p.user_id === u && ids.includes(p.pl_id)).forEach((p) => Object.assign(p, b));
         return new Response(null, { status: 204 });
       }
+    }
+    if (tabela === "rpc/api_autenticar" && metodo === "POST") {
+      const h = JSON.parse(corpo).p_hash;
+      const c = this.apiClientes.find((x) => x.token_hash === h && !x.revogado_em);
+      if (!c) return j([]);
+      c.usos = (c.usos || 0) + 1;
+      c.ultimo_uso = new Date().toISOString();
+      return j([{ cliente_id: c.id, user_id: c.user_id, nome: c.nome, escopos: c.escopos, usos_no_minuto: c.usos }]);
     }
     if (tabela === "banco_estado") {
       if (metodo === "POST") {

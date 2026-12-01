@@ -16,8 +16,9 @@ Two users with separate Supabase accounts: **Régis** (Itaú + Nubank) and **Car
 - **`core/`** — the rules ("cérebro", v135+, REESTRUTURACAO.md): pure ES modules with no DOM/`fetch`/globals, shared by the app, the future Edge Functions (Deno) and the Node unit tests. See *core/ — shared rules* below.
 - **`sw.js`** — service worker. Network-first for the shell, `skipWaiting`+`clients.claim` on update. The `index.html` `controllerchange` listener reloads **only if a controller already existed at page load** (`hadController` guard, v111) — reloading on the first `clients.claim` was what made the app blink/reload ~1-2s after every open.
 - **`.github/workflows/pages.yml`** — GitHub Actions workflow that deploys the repo root to GitHub Pages. Replaced the legacy Pages builder (see Versioning & Deploy).
-- **`supabase/functions/{connect-token,sync-transactions,sync-agendada}/`** — Deno Edge Functions that hold the Pluggy secrets; shared code in `supabase/functions/_shared/` (`pluggy.ts`, `rest.ts`, and `core/` — a **generated, gitignored copy** of the repo-root `core/`, made by `tools/funcoes.sh`).
+- **`supabase/functions/{connect-token,sync-transactions,sync-agendada,api}/`** — Deno Edge Functions that hold the Pluggy secrets; shared code in `supabase/functions/_shared/` (`pluggy.ts`, `rest.ts`, and `core/` — a **generated, gitignored copy** of the repo-root `core/`, made by `tools/funcoes.sh`).
 - **`pluggy/*.js`** — local Node scripts to test Pluggy without the browser (read `pluggy/.env`, gitignored).
+- **`API.md`** — public contract of the read API (v1) for external clients.
 - **`manifest.json`, `icon-*`** — PWA assets. **`DOCUMENTACAO.md`** — long-form pt-BR product doc.
 
 ## Running / Testing
@@ -287,6 +288,15 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 
 **Dedup layers:** (a) Pluggy×Pluggy by `plId`/`pluggySeen`; (b) Pluggy×existing by **date+value** (`syncDVKey` — names differ across sources) → pre-unchecked "possível duplicata"; (c) installments by `ccParcKey` (date-independent). The PDF/CSV fatura importers (`parsearFaturaItau/Santander`) also dedup **cross-source** so re-importing a fatura for a Pluggy-managed card doesn't duplicate: parcela by `ccParcKey` (hard skip), non-parcela by value+normalized-desc on the same card (soft "dup?").
 
+## Clientes externos da API (v139, etapa 5)
+
+Edge Function **`api`** (`supabase/functions/api/`; contract in **`API.md`** — keep them in sync; incompatible change ⇒ `/v2/`, never edit `/v1/` semantics). `index.ts` authenticates and routes; `v1.ts` turns core results into the public shape (**cents**, `YYYY-MM-DD`, `{mk}` = `YYYY-MM`|`atual`, opaque ids `c<n>`/`k<n>`/`a<n>`/`p<n>`, no Pluggy ids/credentials, account number last 4 only). Errors are always `{erro, mensagem}` (401/403/404/405/422/429/500).
+- **Keys** (migration `20261201030000_api_clientes.sql`): table `api_clientes` (`token_hash` SHA-256, `escopos ⊂ {ler,sugerir,classificar,escrever}`, `ultimo_uso`, `revogado_em`; RLS: owner select/insert/update). Config → 🔑 Chaves da API (`renderChavesApi`/`criarChaveApi`/`revogarChaveApi`, modal `#ov-api-token`) generates `ff_`+64 hex in the browser, shows it **once**, POSTs only the hash with `escopos:['ler']`. The list loads when the Config page opens.
+- **Auth**: `Authorization: Bearer <token>` → SHA-256 → `rpc/api_autenticar(p_hash)` (security definer, service_role only; `#variable_conflict use_column` — its OUT params share column names) returns the client and bumps `api_uso` (per key+minute); > 60/min ⇒ 429. Every query is pinned to the key's `user_id` (invariant 19). verify_jwt is off.
+- **Reads**: load the blob over a default, run `core.migrar(db)` + `core.syncFaturas(db)` **in memory** — the API never writes on GET. `banco_estado`/`pendentes` are read lazily per request. `/v1/status` reports `APP_VERSION` from the function secret — run `tools/funcoes.sh versao` after each production push.
+- **Tests**: `tests/api/api.test.ts` (contract, on the `fixtures.py` data) + E2E `chaves da API` (the harness mocks `api_clientes`, `be.api_clientes`). The mock doesn't run SQL — test schema/RPC changes against the real DB inside `begin … rollback`.
+- Stage 6 (not built): `classificar`/`sugerir` write routes, `Idempotency-Key` (`api_idempotencia`, 24h), authorship (`resolvido_por`/log "feito por: smith"), suggestions screen.
+
 ## Critical invariants — do not break
 
 1. `pertenceCiclo` must use string comparison, not Date.
@@ -307,4 +317,4 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 16. Fixo suppression during import keys the `deleted` ocorr by the transaction's **cycle** mesKey (`cicloMesKey(data)`), never the raw calendar month — on custom cycles the display month differs from the transaction's month, and keying by the wrong one leaves the fixo visible (v125).
 17. The shared PDF→lines extraction is **column-aware** (`detectBoundaries`): Itaú faturas use a 2-column body; grouping purely by Y merges columns and drops transactions. Single-column layouts (Santander) must stay byte-identical (no boundaries detected).
 18. Cycle boundaries come only from `getCicloStr` (business-day rule + `cfg.iniCiclo` anchors). Never recompute a cycle with `dd>=diaInicio` or a raw `new Date(y,m-1,diaInicio)` elsewhere (v128).
-19. Edge Functions that skip `verify_jwt` (`sync-agendada`, the future `api`) must authenticate every request themselves (secret header / client key) before touching data; functions acting for a logged-in user must derive `user_id` from the validated session and never from the request body.
+19. Edge Functions that skip `verify_jwt` (`sync-agendada`, `api`) must authenticate every request themselves (secret header / client key) before touching data; functions acting for a logged-in user must derive `user_id` from the validated session and never from the request body.

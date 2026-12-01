@@ -12,8 +12,8 @@ Two users with separate Supabase accounts: **Régis** (Itaú + Nubank) and **Car
 
 ### Repository layout
 - **`index.html`** — the **production** app (single-file). As of **v101** it includes the promoted **Pluggy / Open Finance** integration (previously built in `lab.html`).
-- **`lab.html`** — parallel copy of `index.html` used as an isolated staging environment (persists to table `financas_lab`, never touches production data). Kept for validating future changes before promotion; scheduled to be retired once production is stable. Still carries LAB-only helpers (Zerar lab, Copiar produção→lab, injeção manual de itemId, `includeSandbox:true`) that must **never** be promoted to `index.html`.
-- **`sw.js`** — service worker (production only; `lab.html` registers none). Network-first for the shell, `skipWaiting`+`clients.claim` on update. The `index.html` `controllerchange` listener reloads **only if a controller already existed at page load** (`hadController` guard, v111) — reloading on the first `clients.claim` was what made the app blink/reload ~1-2s after every open.
+- **`lab.html`** was retired in **v134** (REESTRUTURACAO.md, etapa 0) together with its table `financas_lab`. Risky changes are now protected by the E2E suite, the cloud `rev` + `financas_hist`, and the `core/` unit tests as they arrive.
+- **`sw.js`** — service worker. Network-first for the shell, `skipWaiting`+`clients.claim` on update. The `index.html` `controllerchange` listener reloads **only if a controller already existed at page load** (`hadController` guard, v111) — reloading on the first `clients.claim` was what made the app blink/reload ~1-2s after every open.
 - **`.github/workflows/pages.yml`** — GitHub Actions workflow that deploys the repo root to GitHub Pages. Replaced the legacy Pages builder (see Versioning & Deploy).
 - **`supabase/functions/{connect-token,sync-transactions}/`** — Deno Edge Functions that hold the Pluggy secrets.
 - **`pluggy/*.js`** — local Node scripts to test Pluggy without the browser (read `pluggy/.env`, gitignored).
@@ -32,19 +32,13 @@ python3 tests/run.py --headed -x  # watch the browser, stop at first failure
 `tests/` (Python Playwright + openpyxl, both already installed) drives `index.html` in a mobile-viewport Chromium as a user would (taps, typing, file chooser) and checks both the screen and what was PATCHed to Supabase. Nothing real is touched: `harness.py` injects a fake Supabase session, serves the `financas` row from `fixtures.py` and captures saves, stubs the Edge Functions and the Pluggy Connect SDK, freezes the clock at 26/11/2026 12:00 (America/Sao_Paulo) and blocks the service worker. CDN libs are cached in `tests/.cache/` (gitignored; failure screenshots land there too). Any JS error on the page fails the test. Coverage follows this document: shell/nav/login/logout, save debounce + guard, z-index, escHtml, dashboard totals and `'fam'` exclusion, desktop layout, lançamentos (avulso/parcelado/edit/delete/fatura drill-down/conta chips), fixos (versioning, encerrar, ocorrência), parcelas, cartões (window, Eu/Família, parcelas, 2-card limit, delete, resumo família), extrato import (Itaú CSV/XLSX, Santander XLSX, dedup, soft-dup, fixo suppression + `subGid`, parcela absorption, cycle-keyed suppression), fatura import (CSV, XLSX, Santander PDF, Itaú 2-column PDF, conferência), Pluggy (connect, config, sync preview/merge/rules/ignored/watermark/buffer/remove), Revisar, Evolução, Config (custom cycle + business day + anchors, categories, cofrinhos, log, backup), migrations. **CI gate:** `pages.yml` runs the suite in a `test` job (`ubuntu-latest`, Playwright pinned to the same version as local — currently 1.65.2; bump both together) and `deploy` has `needs: test` — a red test blocks the deploy (failure screenshots are uploaded as the `test-failures` artifact; `gh run view <id>` to inspect). The `tests/` folder is excluded from the published site. **When adding a feature or fixing a bug, add/adjust a test in `tests/test_app.py`.** A failing test is a finding: fix the app (or, if the spec changed, the test) — never delete a test to get green.
 
 
-No dev server for production. Validate JS syntax before **every** commit (works for `index.html` or `lab.html`):
+No dev server for production. Validate JS syntax before **every** commit:
 
 ```bash
-node -e "var fs=require('fs'),src=fs.readFileSync('lab.html','utf8'),b=src.split('<script>')[1].split('</script>')[0];try{new Function(b);console.log('✓ ok');}catch(e){console.error(e.message);process.exit(1);}"
+node -e "var fs=require('fs'),src=fs.readFileSync('index.html','utf8'),b=src.split('<script>')[1].split('</script>')[0];try{new Function(b);console.log('✓ ok');}catch(e){console.error(e.message);process.exit(1);}"
 ```
 
-**Local dev for `lab.html` (fast loop, avoids GitHub Pages latency):** Pages serves with `Cache-Control: max-age=600` (10-min CDN cache) plus a build queue, so the live URL can take ~10 min to update. Instead serve locally:
-
-```bash
-python3 -m http.server 8000    # run in the repo root; open http://localhost:8000/lab.html (NOT file://)
-```
-
-`lab.html`'s `redirectTo` is dynamic (`window.location.origin + pathname`), so Google login works on localhost **once `http://localhost:8000/lab.html` is added to Supabase → Authentication → Redirect URLs**. **Production `index.html` uses a FIXED `redirectTo`** (the Pages URL), so localhost Google login does not round-trip there — validate `index.html` changes with the headless smoke check below and/or on the deployed URL (`?cb=$(date +%s)` to bust CDN cache).
+**Local serving:** Pages serves with `Cache-Control: max-age=600` (10-min CDN cache), so the live URL can take ~10 min to update. `index.html` uses a FIXED `redirectTo` (the Pages URL), so localhost Google login does not round-trip — validate changes with the E2E suite, the headless smoke check below (`python3 -m http.server 8000` in the repo root) and/or on the deployed URL (`?cb=$(date +%s)` to bust CDN cache).
 
 **Headless smoke check (no login needed)** — catches load-time JS errors and confirms the app shell renders after a `cp`/refactor. Serve locally, then:
 
@@ -71,8 +65,7 @@ supabase secrets set --env-file supabase/.env   # PLUGGY_CLIENT_ID / PLUGGY_CLIE
 
 - **Production (`index.html`):** bump `APP_VERSION` in `index.html` **and** `CACHE` in `sw.js` together on every production commit (must match, e.g. `'v111'` / `'ff-v111'`). Commit format `feat(vN):` / `fix(vN):`. Push to `main` → the GitHub Actions workflow runs the E2E suite (~3-4 min) and only then deploys.
 - **Deploy is via GitHub Actions**, not the legacy Pages builder (`build_type: workflow`). The legacy builder hung at dispatch (`duration: 0`, "building" for >1h) and stopped publishing — do NOT diagnose deploys with `gh api .../pages/builds`. Instead: `gh run list --workflow=pages.yml` and `gh run view <id>`. Confirm live: `curl -s "https://regisscs-gif.github.io/financas-facil/index.html?cb=$(date +%s)" | grep APP_VERSION`. Pages CDN cache is ~10min (`max-age=600`) — use `?cb=`/`?v=N` to bust.
-- **Lab (`lab.html`):** version is `'v100-lab · build N'` (in `APP_VERSION`, shown in the LAB banner). Bump **build N** on every lab change — it's the only way to confirm a reload picked up new code. Commit format `feat(lab):` / `fix(lab):`. `lab.html` does NOT touch `sw.js` or `index.html`.
-- **Production is UNFROZEN as of v101** (Pluggy promoted). Regular production edits to `index.html` / `sw.js` resume the normal bump-both rule above. `lab.html` remains the isolated staging copy for risky changes.
+- **`schemaVersion` (v134):** `db.schemaVersion` records the format of the `dados` blob (`SCHEMA_VERSION` in `index.html`). `migrarDados()` stamps it; a format change bumps it and adds the migration. If the cloud row has a **higher** `schemaVersion` than the app knows (old app cached on some device), `carregarDados` loads it **read-only** (`dadosMaisNovos`, `dadosCarregados=false` → `salvarNuvem` refuses) and toasts to reopen. Never put `schemaVersion` in the default `db` (it would mask unmigrated rows on `Object.assign`).
 - Docs-only commits (this file) do not bump any version.
 
 ## Architecture
@@ -243,7 +236,7 @@ Config → 💾 Backup: `exportarBackup()` downloads the whole in-memory `db` as
 
 ## Pluggy / Open Finance (promoted to production in v101)
 
-Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura import for connected accounts. **Built and tested in `lab.html`, promoted to `index.html` in v101.** `lab.html` stays as the staging copy for future changes; the LAB-only helpers there (Zerar lab / Copiar produção→lab / injeção manual de itemId / `includeSandbox:true`) are stripped from production `index.html` (which uses `includeSandbox:false`).
+Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura import for connected accounts. Built in the (now retired) `lab.html`, promoted to `index.html` in v101 (`includeSandbox:false`).
 
 **Secrets never reach the browser** (repo is public). Flow: `browser → Supabase Edge Function (holds Pluggy secrets) → Pluggy API`.
 - `connect-token` — `auth → connect_token`; opens the Pluggy Connect widget (SDK pinned `cdn.pluggy.ai/pluggy-connect/v2.11.0`).
@@ -255,7 +248,7 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 - One Pluggy **item = one bank**; an item can return multiple **accounts** (Itaú returns corrente + poupança). Bank name = `item.connector.name`.
 - Sandbox: use connector **"Pluggy Bank"** (id 2, creds `user-ok`/`password-ok`) for reliable data; "MeuPluggy" items sometimes 404 `ITEM_NOT_FOUND`.
 
-**`db` fields (lab):**
+**`db` fields:**
 - `pluggyItems[]` (item ids) · `pluggyItemNames{itemId:nome}` (bank name per connection, editable) · `pluggySeen{plId:true}` (consumed tx ids, e.g. collapsed installment members).
 - `pluggyLastSync` ('YYYY-MM-DD', v103) — watermark of the last successful sync; the "trazer a partir de" field defaults to `syncFromDefault()` (= last-sync date minus a buffer, or hoje−90d on first sync), so `from` re-reads the retroactive window between sessions. **The watermark advances only when the triage is *completed* in `confirmarMergeSync`, never at fetch time in `sincronizarBanco` (v105 fix)** — otherwise cancelling a preview and re-syncing would move `from` to today and silently drop older, never-triaged transactions. **`pluggyLastSync` stays the *true* last-sync date (the "Última sincronização" hint must not lie); the retroactive buffer is applied only at read time in `syncFromDefault()` (v112).** The Open Finance aggregator sometimes back-dates transactions it adds *after* a sync, so `from` = `pluggyLastSync` − `syncBufferDias()` days catches them; re-widening the window is safe (imported tx dedup by `plId`, rejected ones live in `pluggyIgnored`), so nothing needs re-marking. `pluggyBufferDias` (v113) — the buffer in days, editable in Config → 🔗 Bancos ("Recuo automático da janela"), clamped 0–90, default `SYNC_BUFFER_PADRAO=10` when unset (0 = no recuo). `onSyncBuffer()` persists it and re-fills the date field + hint live. `pluggyIgnored{plId:{desc,val,data,target}}` (v103; metadata added v104, back-compat with old `{plId:true}`) — tx the user chose NOT to import; merged into the preview's `existing` set so they never re-appear. Rejected (unchecked) candidates at `confirmarMergeSync` are recorded here. Managed via **Config → 🚫 Registros ignorados** (`abrirIgnorados`/`renderIgnorados`, modal `#ov-ignorados`): per-item `restaurarIgnorado(plId)` + `restaurarTodosIgnorados()`; the in-preview `reabilitarIgnorados()` clears all at once.
 - `pluggyAccs{plAccId:{itemId,tipo,name,nome,incluir,ccId,configurado}}` — **import config, single source of truth**: BANK `incluir`; CREDIT `ccId` = app card id | `'new'` | `'ignore'`. Sync only imports accounts with `configurado` (require-config-before-import).
@@ -284,8 +277,8 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 10. Reconciliation must not double-count: a reconciled avulso parcela is `pago` and absorbs its imported debit (one row); never create both. Parcelas are never deleted on reconciliation.
 11. Top-level SRI must point at immutable CDN files, never jsDelivr-minified `.min.js` (see External CDN libraries).
 12. Migration/repair functions are idempotent and guarded by a `db.mig*` flag; to re-apply after a logic change, use a new flag name.
-13. **Pluggy now lives in production `index.html` (v101).** Use `lab.html` only as staging for risky changes; it persists to `financas_lab` (never point it at `financas`) and keeps LAB-only helpers that must never reach production. When promoting lab→prod again, strip the LAB scaffolding (banner, `financas_lab`, dynamic `redirectTo`, Zerar/Copiar/itemId helpers, `includeSandbox:true`) and re-add the service-worker registration.
-14. Pluggy secrets live only in Edge Function env (Supabase secrets), never in `index.html`/`lab.html`/git. Anything under `pluggy/.env` / `supabase/.env` is gitignored — keep it that way (public repo).
+13. `lab.html` / `financas_lab` were retired in v134 — don't recreate a parallel copy of the app; staging comes from tests + `rev`/history.
+14. Pluggy secrets live only in Edge Function env (Supabase secrets), never in `index.html`/git. Anything under `pluggy/.env` / `supabase/.env` is gitignored — keep it that way (public repo).
 15. Pluggy dedup uses `plId` (Pluggy×Pluggy) + date/value + `ccParcKey` for installments; card transaction direction comes from keyword detection, not the `amount` sign or `type` field (both unreliable on CREDIT).
 16. Fixo suppression during import keys the `deleted` ocorr by the transaction's **cycle** mesKey (`cicloMesKey(data)`), never the raw calendar month — on custom cycles the display month differs from the transaction's month, and keying by the wrong one leaves the fixo visible (v125).
 17. The shared PDF→lines extraction is **column-aware** (`detectBoundaries`): Itaú faturas use a 2-column body; grouping purely by Y merges columns and drops transactions. Single-column layouts (Santander) must stay byte-identical (no boundaries detected).

@@ -206,6 +206,23 @@ def t_load_falha(app):
     eq(app.be.patches, [], 'nenhum PATCH')
 
 
+@teste('Infra', 'schemaVersion: dados antigos recebem a versão atual ao abrir')
+def t_schema_carimbo(app):
+    app.abrir()
+    eq(app.salvo().get('schemaVersion'), app.js('()=>SCHEMA_VERSION'), 'primeiro save grava o schemaVersion')
+
+
+@teste('Infra', 'schemaVersion mais novo que o app: só leitura, nunca grava por cima',
+       dados=lambda: fx.base_db(schemaVersion=999))
+def t_schema_mais_novo(app):
+    app.abrir()
+    app.esperar_toast('versão mais nova do app', timeout=8000)
+    check(app.visivel('#app-screen'), 'app abre normalmente para leitura')
+    app.js("()=>{db.lancs[0].desc='Antigo';salvar();}")
+    app.page.wait_for_timeout(1200)
+    eq(app.be.patches, [], 'nenhum PATCH')
+
+
 @teste('Infra', 'navegação entre todas as abas e regra de visibilidade do +')
 def t_nav(app):
     app.abrir()

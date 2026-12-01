@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v133';
+var APP_VERSION = 'v134';
 
 var currentUser = null;
 var accessToken = null;
@@ -732,6 +732,10 @@ async function authHeaders(){
 // dadosCarregados=false (carga falhou) bloqueia a gravação: nunca sobrescreve a
 // nuvem com o db vazio padrão.
 var dbRev = null, dadosCarregados = false, salvando = false, salvarPend = false, ultVerifNuvem = 0;
+// Formato do pacotão `dados`. Mudou o formato → sobe aqui e migra em migrarDados().
+// Dados gravados por uma versão mais nova (schemaVersion maior) nunca são sobrescritos por
+// um app antigo (ex.: aparelho com o SW desatualizado): carrega só para leitura.
+var SCHEMA_VERSION = 1, dadosMaisNovos = false;
 
 async function carregarDados(){
   for(var tentativa=1; tentativa<=2; tentativa++){
@@ -742,7 +746,13 @@ async function carregarDados(){
       var d = res.data[0].dados;
       if(d) db = Object.assign({},db,d);
       dbRev = res.data[0].rev;
-      dadosCarregados = true;
+      dadosMaisNovos = (db.schemaVersion||0) > SCHEMA_VERSION;
+      dadosCarregados = !dadosMaisNovos;
+      if(dadosMaisNovos){
+        log('data_load', {ok:true, rev: dbRev, somenteLeitura: true, schema: db.schemaVersion});
+        setTimeout(function(){toast('⚠ Seus dados foram gravados por uma versão mais nova do app. Feche e reabra o app para atualizar — até lá, nada será gravado.',8000);},600);
+        return true;
+      }
       log('data_load', {ok:true, rev: dbRev, cfg: db.cfg});
       registrarAjustesExternos();
       return true;
@@ -1201,6 +1211,7 @@ function syncFaturas(){
   });
 }
 function migrarDados(){
+  if((db.schemaVersion||0) < SCHEMA_VERSION) db.schemaVersion = SCHEMA_VERSION;
   var prefixes=db.cartoes.map(function(cc){return'Fatura '+cc.nome+' ';});
   db.lancs=db.lancs.filter(function(l){
     if(l.sub!=='av'||l.tipo!=='e')return true;

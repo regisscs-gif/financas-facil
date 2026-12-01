@@ -81,3 +81,15 @@ export function sugerirAncorasCiclo(cfg,fixos,itens){
   });
   return Object.keys(best).sort().map(function(k){return best[k];});
 }
+
+// {mk: data} das sugestões de âncora marcadas (para cfgComAncoras durante a prévia).
+export function ancorasMarcadas(sug){
+  var o={};(sug||[]).forEach(function(a){if(a.checked)o[a.mk]=a.data;});
+  return o;
+}
+// Grava as âncoras marcadas em db.cfg.iniCiclo. Devolve ['mk=data', ...] das gravadas.
+export function gravarAncoras(db,sug){
+  var gravadas=[];
+  (sug||[]).forEach(function(a){if(!a.checked)return;db.cfg.iniCiclo=db.cfg.iniCiclo||{};db.cfg.iniCiclo[a.mk]=a.data;gravadas.push(a.mk+'='+a.data);});
+  return gravadas;
+}

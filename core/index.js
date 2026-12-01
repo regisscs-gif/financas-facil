@@ -6,3 +6,7 @@ export * from './fixos.js';
 export * from './cartoes.js';
 export * from './parcelas.js';
 export * from './resumos.js';
+export * from './categorias.js';
+export * from './importacao.js';
+export * from './migracoes.js';
+export * from './comandos.js';

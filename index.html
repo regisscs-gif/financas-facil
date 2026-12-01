@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v135';
+var APP_VERSION = 'v136';
 
 var currentUser = null;
 var accessToken = null;
@@ -732,10 +732,10 @@ async function authHeaders(){
 // dadosCarregados=false (carga falhou) bloqueia a gravação: nunca sobrescreve a
 // nuvem com o db vazio padrão.
 var dbRev = null, dadosCarregados = false, salvando = false, salvarPend = false, ultVerifNuvem = 0;
-// Formato do pacotão `dados`. Mudou o formato → sobe aqui e migra em migrarDados().
+// Formato do pacotão `dados`: SCHEMA_VERSION e migrações em core/migracoes.js.
 // Dados gravados por uma versão mais nova (schemaVersion maior) nunca são sobrescritos por
 // um app antigo (ex.: aparelho com o SW desatualizado): carrega só para leitura.
-var SCHEMA_VERSION = 1, dadosMaisNovos = false;
+var SCHEMA_VERSION = null, dadosMaisNovos = false; // = core.SCHEMA_VERSION (core/migracoes.js)
 
 async function carregarDados(){
   for(var tentativa=1; tentativa<=2; tentativa++){
@@ -1002,9 +1002,9 @@ function comAncoras(sug,fn){
   try{return fn();}finally{cicloIniTmp=prev;}
 }
 function gravarAncoras(sug){
-  var n=0;(sug||[]).forEach(function(a){if(!a.checked)return;db.cfg.iniCiclo=db.cfg.iniCiclo||{};db.cfg.iniCiclo[a.mk]=a.data;n++;});
-  if(n)log('ciclo_ancora',{ancoras:(sug||[]).filter(function(a){return a.checked;}).map(function(a){return a.mk+'='+a.data;})});
-  return n;
+  var g=core.gravarAncoras(db,sug);
+  if(g.length)log('ciclo_ancora',{ancoras:g});
+  return g.length;
 }
 function brData(s){var p=(s||'').split('-');return p.length===3?p[2]+'/'+p[1]:s;}
 // Bloco do preview com as sugestões de âncora (checkbox → onToggle(i,checked)).
@@ -1095,16 +1095,6 @@ function periodoFatura(cc,m,y){return core.periodoFatura(cc,m,y);}
 function gastosCC(ccId,m,y){return core.gastosCC(db,ccId,m,y);}
 function totalFaturaEu(ccId,m,y){return core.totalFaturaEu(db,ccId,m,y);}
 function syncFaturas(){core.syncFaturas(db);}
-function migrarDados(){
-  if((db.schemaVersion||0) < SCHEMA_VERSION) db.schemaVersion = SCHEMA_VERSION;
-  var prefixes=db.cartoes.map(function(cc){return'Fatura '+cc.nome+' ';});
-  db.lancs=db.lancs.filter(function(l){
-    if(l.sub!=='av'||l.tipo!=='e')return true;
-    return!prefixes.some(function(pre){return l.desc.startsWith(pre);});
-  });
-  db.ccPagamentos=[];
-}
-
 // Totais do ciclo: regras em core/resumos.js.
 function lancsDoMes(m,y){return core.lancsDoMes(dbCiclo(),m,y);}
 function somaR(m,y){return core.somaR(dbCiclo(),m,y);}
@@ -1635,224 +1625,7 @@ function confirmarImportCSV(){
   toast(msg);
   csvImportBuffer=[];render();
 }
-// Backfill: faturas CSV antigas gravavam a parcela como um único lançamento
-// ("Desc I N/T", sem replicar futuras). Agrupa por compra (cartão+desc+valor+total),
-// normaliza para sub='pa' e cria as parcelas faltantes além da maior já existente.
-function reprocessarParcelasFaturaCSV(){
-  var grupos={};
-  db.ccLancs.forEach(function(l){
-    var m=(l.desc||'').match(/\sI(\d+)\/(\d+)$/);
-    if(!m)return;                       // só registros antigos com sufixo " I N/T"
-    if(l.sub==='pa'&&l.pid)return;       // já normalizado
-    var pn=parseInt(m[1],10),pt=parseInt(m[2],10);
-    if(!(pt>1&&pn>=1&&pn<=pt))return;
-    var base=l.desc.replace(/\sI\d+\/\d+$/,'').trim();
-    var gk=l.ccId+'§'+base+'§'+l.val+'§'+pt+'§'+(l.titular||'eu');
-    if(!grupos[gk])grupos[gk]={ccId:l.ccId,base:base,val:l.val,pt:pt,titular:l.titular||'eu',cat:l.cat,recs:[]};
-    grupos[gk].recs.push({l:l,pn:pn});
-  });
-  var existId={};
-  db.ccLancs.forEach(function(l){var k=ccParcKey(l);if(k)existId[k]=true;});
-  var novos=[],gruposN=0,criados=0;
-  Object.keys(grupos).forEach(function(gk){
-    var g=grupos[gk];
-    g.recs.sort(function(a,b){return a.pn-b.pn;});
-    var pid=g.recs[0].l.id,temPn={};
-    g.recs.forEach(function(r){
-      r.l.sub='pa';r.l.pn=r.pn;r.l.pt=g.pt;r.l.pid=pid;r.l.desc=g.base; // normaliza p/ formato novo
-      temPn[r.pn]=true;
-    });
-    gruposN++;
-    var last=g.recs[g.recs.length-1];
-    if(last.pn>=g.pt)return;
-    var dp=last.l.data.split('-'),fy=+dp[0],fm=+dp[1],fd=+dp[2];
-    for(var p=last.pn+1;p<=g.pt;p++){
-      if(temPn[p])continue;
-      var idk=ccParcKeyParts(g.ccId,g.base,g.val,p,g.pt);
-      if(existId[idk])continue;
-      existId[idk]=true;
-      var fdata=avanca(fy,fm,fd,p-last.pn);
-      novos.push({id:db.nid++,ccId:g.ccId,desc:g.base,val:g.val,data:fdata,cat:g.cat,titular:g.titular,
-        csvKey:fdata+'|'+(g.base+' I'+p+'/'+g.pt)+'|'+g.val,sub:'pa',pn:p,pt:g.pt,pid:pid});
-      criados++;
-    }
-  });
-  if(novos.length)db.ccLancs=db.ccLancs.concat(novos);
-  if(gruposN||criados)log('reproc_parc_csv',{grupos:gruposN,criados:criados});
-  return{grupos:gruposN,criados:criados};
-}
-// Reparo único: liga débitos importados/avulsos soltos às parcelas avulsas
-// correspondentes (marca como paga). Se a parcela do slot estiver faltando
-// (foi apagada na importação), recria-a a partir do débito. Idempotente.
-// Remove lançamentos de cartão duplicados que só diferem por caixa/acento na descrição
-// (ex.: fatura parcial "Mercado*mercadolivre" + fatura final "MERCADO*MERCADOLIVRE").
-// Mantém o primeiro de cada identidade normalizada. Parcelas usam ccParcKey (sem data);
-// demais usam ccDKey (data+desc norm+valor).
-// v128: o ciclo custom passou a recuar o início p/ o dia útil anterior (fim de semana/feriado).
-// Lançamentos dos dias de fronteira (ex.: salário de 23/10/2026, com 25/10 num domingo) mudaram
-// de ciclo; acerta as supressões de fixo que os acompanham. Idempotente via db.migCicloUtil1.
-//  a) lanç vinculado (subGid) cuja supressão ficou no ciclo antigo → move a supressão p/ o novo
-//     ciclo; se o antigo tiver outro débito real sem vínculo que case com o fixo, vincula-o.
-//  b) lanç importado sem vínculo que entrou num ciclo onde o fixo ainda está planejado → suprime
-//     e vincula (receita: 80–125% do valor; despesa: mesma categoria e até 10%).
-function migrarCicloDiaUtil(){
-  var res={movidas:0,vinculadas:0,det:[]};
-  if(!cicloCustom())return res;
-  var dI=db.cfg.diaInicio;
-  function mkAntigo(s){var p=s.split('-'),y=+p[0],m=+p[1]-1;if(+p[2]>=dI){m++;if(m>11){m=0;y++;}}return mesKey(m,y);}
-  function casa(l,f){return l.tipo===f.tipo&&(f.tipo==='r'?(l.val>=f.val*0.8&&l.val<=f.val*1.25):(l.cat===f.cat&&Math.abs(l.val-f.val)<=Math.max(1,f.val*0.1)));}
-  function suprimir(gid,mk,l){
-    var idx=db.ocorrs.findIndex(function(o){return o.gid===gid&&o.mk===mk;});
-    var ov={id:idx>=0?db.ocorrs[idx].id:db.noid++,gid:gid,mk:mk,desc:'',val:0,dia:0,cat:'',tipo:'',deleted:true,sub:true,subVal:l.val};
-    if(idx>=0)db.ocorrs[idx]=ov;else db.ocorrs.push(ov);
-    l.subGid=gid;res.vinculadas++;res.det.push('vinc '+l.data+' '+l.desc+' '+l.val+' → fixo '+gid+' '+mk);
-  }
-  function melhorFixo(mk,l){
-    var p=mk.split('-'),best=null;
-    fixosVigentes(+p[1]-1,+p[0]).forEach(function(f){if(casa(l,f)&&(!best||Math.abs(l.val-f.val)<Math.abs(l.val-best.val)))best=f;});
-    return best;
-  }
-  db.lancs.forEach(function(l){
-    if(l.sub==='fat'||!l.data)return;
-    var de=mkAntigo(l.data),para=cicloMesKey(l.data);if(de===para)return;
-    if(l.subGid){
-      var o=db.ocorrs.find(function(x){return x.gid===l.subGid&&x.mk===de&&x.deleted&&x.sub;});
-      if(!o||db.ocorrs.some(function(x){return x.gid===l.subGid&&x.mk===para&&x.deleted;}))return;
-      o.mk=para;res.movidas++;res.det.push('move fixo '+l.subGid+' '+de+'→'+para+' ('+l.data+' '+l.desc+')');
-      var pd=de.split('-'),f=fixosVigentes(+pd[1]-1,+pd[0]).find(function(x){return x.gid===l.subGid;});if(!f)return;
-      var alt=db.lancs.find(function(x){return x!==l&&x.sub==='imp'&&!x.subGid&&x.data&&cicloMesKey(x.data)===de&&casa(x,f);});
-      if(alt)suprimir(f.gid,de,alt);
-    }else if(l.sub==='imp'){
-      var f2=melhorFixo(para,l);if(f2)suprimir(f2.gid,para,l);
-    }
-  });
-  if(res.movidas||res.vinculadas)log('mig_ciclo_util',{movidas:res.movidas,vinculadas:res.vinculadas,det:res.det});
-  return res;
-}
-// v131: refaz os vínculos débito↔fixo gravados antes da v125/v129. Dois defeitos antigos:
-//  1) a supressão ia para o mês-calendário do débito, não o do CICLO (dia 25 → mês seguinte),
-//     deixando um ciclo sem baixa (fixo previsto + débito real = contado em dobro);
-//  2) o pareamento por ordem ligava débito ao fixo errado (ex.: Claro → "Theo").
-// Só atua na janela já reconciliada (do 1º ciclo com supressão/vínculo em diante). Por ciclo,
-// repareia os débitos importados com os fixos vigentes: regra aprendida > valor exato (2%/R$1) >
-// mesma categoria (de qualquer versão do fixo) até 60%; receita 80–125%. Conservador: uma baixa
-// antiga sem novo débito correspondente é mantida (estado anterior); "pago por fora" (subVal 0)
-// e exclusões manuais não são tocados. Idempotente via db.migFixoVinc1.
-function repararVinculosFixos(){
-  var res={religados:0,desligados:0,novas:0,det:[]};
-  var subs=db.ocorrs.filter(function(o){return o.deleted&&o.sub;});
-  var ligados=db.lancs.filter(function(l){return l.subGid&&l.data;});
-  if(!subs.length&&!ligados.length)return res;
-  var ini=null;
-  subs.forEach(function(o){if(!ini||o.mk<ini)ini=o.mk;});
-  ligados.forEach(function(l){var k=cicloMesKey(l.data);if(!ini||k<ini)ini=k;});
-  var cats={};db.fixos.forEach(function(f){(cats[f.gid]=cats[f.gid]||{})[f.cat]=true;});
-  function base(mk){
-    var b={};
-    db.fixos.forEach(function(f){if(f.ini<=mk&&(f.fim===null||f.fim>mk)&&(!b[f.gid]||f.ini>b[f.gid].ini))b[f.gid]=f;});
-    return Object.keys(b).map(function(g){return b[g];});
-  }
-  var hist={}; // 2ª passada: descrição que paga o mesmo fixo na maioria dos ciclos tem preferência
-  function custo(l,f){
-    if(l.tipo!==f.tipo||!f.val)return null;
-    var rel=Math.abs(l.val-f.val)/f.val;
-    if(f.tipo==='r')return(l.val>=f.val*0.8&&l.val<=f.val*1.25)?rel:null;
-    if((db.syncRegrasFixo||{})[regraKey(l.desc)]===f.gid&&rel<=0.6)return -1;
-    if(hist[regraKey(l.desc)]===f.gid&&rel<=0.6)return -1+rel/10;
-    if(Math.abs(l.val-f.val)<=syncTol(f.val))return rel-1;
-    if(cats[f.gid][l.cat]&&rel<=0.6)return rel;
-    return null;
-  }
-  var porMk={};
-  db.lancs.forEach(function(l){
-    if(!l.data||!(l.sub==='imp'||l.subGid))return;
-    var mk=cicloMesKey(l.data);if(mk<ini)return;
-    (porMk[mk]=porMk[mk]||[]).push(l);
-  });
-  var novo,antes={};
-  db.lancs.forEach(function(l){if(l.subGid)antes[l.id]=l.subGid;});
-  function parear(){
-    novo=[];
-    Object.keys(porMk).sort().forEach(function(mk){
-      var pares=[];
-      base(mk).forEach(function(f){porMk[mk].forEach(function(l){var c=custo(l,f);if(c!==null)pares.push({l:l,f:f,c:c});});});
-      pares.sort(function(a,b){return a.c-b.c||Math.abs(a.l.data.slice(8)-a.f.dia)-Math.abs(b.l.data.slice(8)-b.f.dia);});
-      var usoL={},usoF={};
-      pares.forEach(function(p){if(usoL[p.l.id]||usoF[p.f.gid])return;usoL[p.l.id]=usoF[p.f.gid]=true;novo.push({l:p.l,gid:p.f.gid,mk:mk});});
-    });
-  }
-  parear();
-  var cont={};
-  novo.forEach(function(n){var k=regraKey(n.l.desc);if(!k)return;(cont[k]=cont[k]||{})[n.gid]=(cont[k][n.gid]||0)+1;});
-  Object.keys(cont).forEach(function(k){
-    var gs=Object.keys(cont[k]).sort(function(a,b){return cont[k][b]-cont[k][a];}),tot=0;
-    gs.forEach(function(g){tot+=cont[k][g];});
-    if(cont[k][gs[0]]>=2&&cont[k][gs[0]]*2>tot)hist[k]=+gs[0];
-  });
-  parear();
-  // aplica: limpa vínculos da janela e regrava
-  db.lancs.forEach(function(l){if(l.subGid&&l.data&&cicloMesKey(l.data)>=ini)delete l.subGid;});
-  novo.forEach(function(n){
-    n.l.subGid=n.gid;
-    if(antes[n.l.id]!==n.gid){res.religados++;res.det.push(n.l.data+' '+n.l.desc+' '+n.l.val+': fixo '+(antes[n.l.id]||'-')+' → '+n.gid+' ('+n.mk+')');}
-    var idx=db.ocorrs.findIndex(function(o){return o.gid===n.gid&&o.mk===n.mk;});
-    if(idx<0||!db.ocorrs[idx].deleted)res.novas++;
-    var ov={id:idx>=0?db.ocorrs[idx].id:db.noid++,gid:n.gid,mk:n.mk,desc:'',val:0,dia:0,cat:'',tipo:'',deleted:true,sub:true,subVal:n.l.val};
-    if(idx>=0)db.ocorrs[idx]=ov;else db.ocorrs.push(ov);
-  });
-  Object.keys(antes).forEach(function(id){
-    var l=db.lancs.find(function(x){return x.id===+id;});
-    if(l&&!l.subGid){res.desligados++;res.det.push(l.data+' '+l.desc+' '+l.val+': desligado do fixo '+antes[id]);}
-  });
-  if(res.religados||res.desligados||res.novas)log('mig_fixo_vinc',{religados:res.religados,desligados:res.desligados,novas:res.novas,det:res.det});
-  return res;
-}
-function dedupCCLancsCase(){
-  var seen={},keep=[],removed=0;
-  db.ccLancs.forEach(function(l){
-    var pk=ccParcKey(l);
-    var key=pk?('P§'+pk):('N§'+(l.ccId||'')+'§'+ccDKey(l.data,l.desc,l.val));
-    if(seen[key]){removed++;return;}
-    seen[key]=true;keep.push(l);
-  });
-  if(removed)db.ccLancs=keep;
-  if(removed)log('dedup_cc_case',{removidos:removed});
-  return{removidos:removed};
-}
-function reconciliarParcelasExistentes(){
-  var grupos={};
-  db.lancs.forEach(function(l){
-    if(l.sub!=='pa'||l.tipo!=='e'||!l.pid)return;
-    if(!grupos[l.pid])grupos[l.pid]={pid:l.pid,pt:l.pt,val:l.val,cat:l.cat,base:parcBaseDesc(l.desc),total:l.total,items:{}};
-    grupos[l.pid].items[l.pn]=l;
-  });
-  var gkeys=Object.keys(grupos);if(!gkeys.length)return{reconc:0,recriadas:0};
-  var reais=db.lancs.filter(function(l){return (l.sub==='imp'||l.sub==='av')&&l.tipo==='e';});
-  var reconc=0,recriadas=0,remover={};
-  gkeys.forEach(function(gk){
-    var g=grupos[gk];if(!g.base)return;
-    var nb=normTxt(g.base);
-    var anyPn=Object.keys(g.items)[0],anyL=g.items[anyPn];
-    var baseAbs=mesAbs(anyL.data)-(+anyPn-1); // mês-abs da parcela 1/N
-    reais.forEach(function(d){
-      if(remover[d.id])return;
-      if(Math.abs(d.val-g.val)>Math.max(g.val*0.02,1))return;
-      if(normTxt(d.desc).indexOf(nb)<0&&d.cat!==g.cat)return; // desc contém o nome OU mesma categoria
-      var pn=mesAbs(d.data)-baseAbs+1;
-      if(pn<1||pn>g.pt)return;
-      var ex=g.items[pn];
-      if(ex){if(ex.pago)return;ex.pago=true;ex.pagoData=d.data;ex.data=d.data;ex.obs=d.desc;reconc++;}
-      else{
-        var nova={id:db.nid++,desc:g.base+' ('+pn+'/'+g.pt+')',val:g.val,data:d.data,cat:g.cat,tipo:'e',sub:'pa',pid:g.pid,pn:pn,pt:g.pt,total:(g.total||g.val*g.pt),pago:true,pagoData:d.data,obs:d.desc};
-        db.lancs.push(nova);g.items[pn]=nova;recriadas++;
-      }
-      remover[d.id]=true;
-    });
-  });
-  if(Object.keys(remover).length)db.lancs=db.lancs.filter(function(l){return !remover[l.id];});
-  if(reconc||recriadas)log('reconc_parc_existentes',{reconc:reconc,recriadas:recriadas});
-  return{reconc:reconc,recriadas:recriadas};
-}
+// Reparos únicos (flags db.mig*) e limpeza de formato: core/migracoes.js (migrar() no init).
 
 // ── IMPORT EXTRATO ───────────────────────────────────────
 var extratoImportBuffer=[];
@@ -2353,88 +2126,16 @@ async function sincronizarBanco(){
 }
 // ── Mapeamento Pluggy → modelo do app (validado em pluggy/merge-test.js) ──
 var syncData=null,syncCands=[],syncSkipped=0,syncCardMap={},syncFixosSup=[],syncAncoras=[];
-function mapCatPluggy(plCat,desc,tipo){
-  var c=(plCat||'').toLowerCase();
-  if(tipo==='r'){
-    if(/salary|paycheck|payroll|retirement|pension/.test(c))return 'Salário';
-    if(/invest|interest|dividend|yield/.test(c))return 'Investimentos';
-    if(/freelanc|self-?employ/.test(c))return 'Freelance';
-    return 'Outros';
-  }
-  if(/rent|mortgage|housing|condomin|real estate|home/.test(c))return 'Moradia';
-  if(/electric|water|gas bill|utilit|telecom|internet|phone|mobile|cable/.test(c))return 'Moradia';
-  if(/food|drink|restaurant|supermarket|grocer|bar|coffee|fast food/.test(c))return 'Alimentação';
-  if(/transport|fuel|gas station|taxi|ride|uber|parking|toll|mobility|public transport/.test(c))return 'Transporte';
-  if(/health|pharmac|doctor|hospital|dentist|medical|gym|fitness/.test(c))return 'Saúde';
-  if(/stream|entertain|movie|game|leisure|travel|hotel|music|video|hobby/.test(c))return 'Lazer';
-  if(/educat|school|course|book|tuition/.test(c))return 'Educação';
-  if(/cloth|apparel|shoe|fashion/.test(c))return 'Vestuário';
-  return 'Outros';
-}
-function isCardPaymentPl(cat,desc){
-  var s=((cat||'')+' '+(desc||'')).toLowerCase();
-  return /credit card payment|pagamento.*fatura|fatura.*cart|pagto.*cart/.test(s);
-}
-// Dedup contra dados existentes por DATA + VALOR (nomes variam entre extrato e Pluggy).
-function syncDVKey(data,val){return data+'|'+Math.round(Math.abs(val)*100);}
-function shiftMonth(ds,k){var p=(ds||'').split('-');var d=new Date(+p[0],(+p[1]-1)+k,+p[2]);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
-function buildSyncCandidates(data,existing,existDV){
-  var out=[],skipped=0,groups={};
-  var accById={};(data.accounts||[]).forEach(function(a){accById[a.id]=a;});
-  var cfg=db.pluggyAccs||{};
-  (data.transactions||[]).forEach(function(t){
-    if(t.plId&&existing[t.plId]){skipped++;return;} // já mesclado antes (mesmo plId)
-    var val=Math.abs(t.amount);
-    var isCred=(t.accountType==='CREDIT');
-    var inst=(t.installment&&t.installment.total>1)?t.installment:null;
-    // Parcelamento no cartão: agrupa por compra → 1 candidato só (replicado no merge).
-    if(isCred&&inst){
-      // A descrição já traz o nº da parcela (ex.: "SunoM12/12") → remove p/ agrupar.
-      var base=(t.description||'').replace(/\s*\d{1,2}\/\d{1,2}\s*$/,'').trim()||t.description;
-      var gk=t.accountId+'|'+dkNorm(base)+'|'+inst.total+'|'+Math.round(val*100);
-      if(!groups[gk]){
-        groups[gk]={accountId:t.accountId,desc:base,val:val,total:inst.total,
-          cat:mapCatPluggy(t.category,base,'e'),repN:inst.n,repDate:t.date,plIds:[]};
-        out.push({__group:gk});
-      }
-      var g=groups[gk];g.plIds.push(t.plId);
-      if(inst.n<g.repN){g.repN=inst.n;g.repDate=t.date;}
-      return;
-    }
-    var dv=existDV&&existDV[syncDVKey(t.date,val)]; // mesmo dia + mesmo valor de um lançamento existente
-    if(isCred){
-      var s=((t.category||'')+' '+(t.description||'')).toLowerCase();
-      var isPay=isCardPaymentPl(t.category,t.description)||/estorno|refund|reversal|devolu|cashback|chargeback/.test(s);
-      var flag=dv?'ja_existe':(isPay?'card_credit':null);
-      out.push({target:'cc',accountId:t.accountId,desc:t.description,val:val,data:t.date,
-        cat:mapCatPluggy(t.category,t.description,'e'),titular:'eu',ccId:(cfg[t.accountId]||{}).ccId,
-        plId:t.plId,flag:flag,dupOf:dv||null,checked:!flag});
-    }else{
-      var tipo=(t.amount<0)?'e':'r';
-      var f=dv?'ja_existe':(isCardPaymentPl(t.category,t.description)?'card_payment':null);
-      var acc=accById[t.accountId]||{};
-      out.push({target:'lancs',tipo:tipo,desc:t.description,val:val,data:t.date,
-        cat:mapCatPluggy(t.category,t.description,tipo),plId:t.plId,flag:f,dupOf:dv||null,checked:!f,
-        plAccId:t.accountId,banco:acc.banco||'Banco',plItemId:acc.plItemId});
-    }
-  });
-  // Materializa os candidatos de parcelamento (1 linha por compra).
-  out=out.map(function(o){
-    if(!o.__group)return o;
-    var g=groups[o.__group];var firstDate=shiftMonth(g.repDate,-(g.repN-1));
-    return {target:'cc',accountId:g.accountId,desc:g.desc,val:g.val,data:firstDate,cat:g.cat,titular:'eu',ccId:(cfg[g.accountId]||{}).ccId,
-      installmentGroup:{total:g.total,firstDate:firstDate},plIds:g.plIds,plId:g.plIds[0],flag:null,checked:true};
-  });
-  return {candidates:out,skipped:skipped};
-}
+// Pluggy → candidatos, dedup, regras e vínculos com fixos: core/importacao.js.
+function mapCatPluggy(plCat,desc,tipo){return core.mapCatPluggy(plCat,desc,tipo);}
+function isCardPaymentPl(cat,desc){return core.isCardPaymentPl(cat,desc);}
+function syncDVKey(data,val){return core.syncDVKey(data,val);}
+function shiftMonth(ds,k){return core.shiftMonth(ds,k);}
+function buildSyncCandidates(data,existing,existDV){return core.buildSyncCandidates(db,data,existing,existDV);}
 function mostrarPreviewSync(data){
   syncData=data;
-  var existing={},existDV={};
-  db.lancs.forEach(function(l){if(l.plId)existing[l.plId]=true;if(l.sub!=='fat')existDV[syncDVKey(l.data,l.val)]=l.desc;});
-  db.ccLancs.forEach(function(l){if(l.plId)existing[l.plId]=true;existDV[syncDVKey(l.data,l.val)]=l.desc;});
-  if(db.pluggySeen)Object.keys(db.pluggySeen).forEach(function(p){existing[p]=true;});
-  if(db.pluggyIgnored)Object.keys(db.pluggyIgnored).forEach(function(p){existing[p]=true;}); // "não importar" memorizados
-  var r=buildSyncCandidates(data,existing,existDV);
+  var ix=core.indicesSync(db);
+  var r=buildSyncCandidates(data,ix.existing,ix.existDV);
   syncCands=r.candidates;syncSkipped=r.skipped;
   // 0 candidatos novos: não abre preview vazio em silêncio — explica o porquê (dados já importados /
   // conexão sem lançamentos recentes). Distingue "funcionou, nada novo" de "quebrado".
@@ -2447,12 +2148,7 @@ function mostrarPreviewSync(data){
     return;
   }
   // Categoria aprendida em syncs anteriores (chave por tipo + descrição normalizada).
-  var rc=db.syncRegrasCat||{};
-  syncCands.forEach(function(c){
-    var t=c.target==='cc'?'e':c.tipo,k=rc[t+'|'+regraKey(c.desc)];
-    if(k&&syncCatOpts({tipo:t}).indexOf(k)>=0){c.cat=k;c.catRegra=true;}
-    c.catOrig=c.cat;c.lembrar=true;
-  });
+  core.aplicarRegrasCat(db,syncCands);
   syncTab='pend';syncPendSnap=null;
   // Salário caído fora do dia de corte → sugere ancorar o ciclo nessa data (afeta os fixos sugeridos).
   syncAncoras=sugerirAncorasCiclo(syncCands.filter(function(c){return c.target==='lancs';}));
@@ -2466,60 +2162,16 @@ function mostrarPreviewSync(data){
 // (fxSrc: 'auto' valor exato único · 'regra' aprendida · 'manual'). fora = fixo pago por outro meio
 // (suprime sem vínculo). No confirmar: fx → ocorr deleted+sub (cicloMesKey, invariante 16) + subGid.
 var syncTab='pend',syncPendSnap=null,syncItemIdx=null,syncItemMais=false,syncFixoPick=null;
-function syncFxKey(gid,mk){return gid+'|'+mk;}
-function syncFx(k){return syncFixosSup.find(function(f){return syncFxKey(f.gid,f.mk)===k;});}
-function syncFxDono(k,exceto){return syncCands.find(function(c,i){return c.fx===k&&i!==exceto;});}
-function syncTol(v){return Math.max(v*0.02,1);}
-// Chave de regra aprendida: descrição sem prefixo de meio de pagamento, sem números, até 3 palavras.
-// Ex.: "Pagamento de Pix QR Code CLARO" → "claro".
-function regraKey(desc){
-  var s=dkNorm(desc).replace(/^(pagamento de |pagto |pag )?(pix qr ?code|qr ?code pix|pix|boleto|ted|doc|tef)( enviad[oa]| recebid[oa])?\s+/,'');
-  s=s.replace(/[^a-z ]+/g,' ').replace(/\s+/g,' ').trim();
-  return s.split(' ').slice(0,3).join(' ');
-}
-// Fixos a suprimir: fixos vigentes nos ciclos que vieram da conta (com as âncoras marcadas).
-// Preserva "pago por fora" e vínculos manuais; refaz os automáticos (regra/valor exato).
-function montarSyncFixosSup(){
-  var fora={};syncFixosSup.forEach(function(f){if(f.fora)fora[syncFxKey(f.gid,f.mk)]=true;});
-  var mks=comAncoras(syncAncoras,function(){var o={};syncCands.forEach(function(c){if(c.target==='lancs'&&c.data){c._mk=cicloMesKey(c.data);o[c._mk]=true;}});return o;});
-  syncFixosSup=[];
-  Object.keys(mks).sort().forEach(function(mk){
-    var p=mk.split('-'),m=parseInt(p[1])-1,y=parseInt(p[0]);
-    fixosVigentes(m,y).filter(function(f){return f.tipo==='e'||f.tipo==='r';}).forEach(function(f){
-      syncFixosSup.push({gid:f.gid,mk:mk,desc:f.desc,val:f.val,cat:f.cat,tipo:f.tipo,fora:!!fora[syncFxKey(f.gid,mk)]});
-    });
-  });
-  syncCands.forEach(function(c){
-    if(!c.fx)return;var f=syncFx(c.fx);
-    if(c.fxSrc!=='manual'||!f||f.mk!==c._mk){c.fx=null;c.fxSrc=null;}
-  });
-  autoVincularSync();
-}
-function autoVincularSync(){
-  var regras=db.syncRegrasFixo||{};
-  var bank=syncCands.filter(function(c){return c.target==='lancs'&&!c.flag&&c.checked;});
-  // 1) regra aprendida (valor até ±30% do previsto, p/ não ligar "Pix Fulano 2.500" ao fixo de 250)
-  bank.forEach(function(c){
-    if(c.fx)return;var g=regras[regraKey(c.desc)];if(!g)return;
-    var k=syncFxKey(g,c._mk),f=syncFx(k);
-    if(!f||f.fora||f.tipo!==c.tipo||syncFxDono(k)||c.val<f.val*0.7||c.val>f.val*1.3)return;
-    c.fx=k;c.fxSrc='regra';c.cat=f.cat;
-  });
-  // 2) valor exato, candidato único dos dois lados
-  syncFixosSup.forEach(function(f){
-    var k=syncFxKey(f.gid,f.mk);if(f.fora||syncFxDono(k))return;
-    var hits=bank.filter(function(c){return !c.fx&&c.tipo===f.tipo&&c._mk===f.mk&&Math.abs(c.val-f.val)<0.005;});
-    if(hits.length!==1)return;var c=hits[0];
-    var outros=syncFixosSup.filter(function(x){return x.tipo===c.tipo&&x.mk===c._mk&&!x.fora&&Math.abs(c.val-x.val)<0.005&&!syncFxDono(syncFxKey(x.gid,x.mk));});
-    if(outros.length===1){c.fx=k;c.fxSrc='auto';c.cat=f.cat;}
-  });
-}
+function syncFxKey(gid,mk){return core.syncFxKey(gid,mk);}
+function syncFx(k){return core.fixoSup(syncFixosSup,k);}
+function syncFxDono(k,exceto){return core.donoFixo(syncCands,k,exceto);}
+function syncTol(v){return core.syncTol(v);}
+function regraKey(desc){return core.regraKey(desc);}
+// Fixos dos ciclos que vieram da conta (com as âncoras marcadas); refaz os vínculos automáticos.
+function montarSyncFixosSup(){syncFixosSup=core.montarFixosSup(db,syncCands,syncAncoras,syncFixosSup);}
+function autoVincularSync(){core.autoVincular(db,syncCands,syncFixosSup);}
 // Fixos sugeridos p/ um débito ainda sem vínculo: mesmo ciclo/tipo, livres, valor dentro de 2%/R$1.
-function syncSugs(c){
-  if(c.target!=='lancs'||c.flag||c.fx)return[];
-  return syncFixosSup.filter(function(f){return f.tipo===c.tipo&&f.mk===c._mk&&!f.fora&&!syncFxDono(syncFxKey(f.gid,f.mk))&&Math.abs(c.val-f.val)<=syncTol(f.val);})
-    .sort(function(a,z){return Math.abs(c.val-a.val)-Math.abs(c.val-z.val);});
-}
+function syncSugs(c){return core.sugestoesFixo(c,syncCands,syncFixosSup);}
 function syncPend(c){
   if(c.rev)return false;
   if(c.flag==='ja_existe')return true;
@@ -2715,97 +2367,19 @@ function toggleSyncFora(k){var f=syncFx(k);if(!f)return;f.fora=!f.fora;desenharS
 function ligarSyncDoFixo(i){var c=syncCands[i],f=syncFx(syncFixoPick);if(!c||!f)return;
   f.fora=false;c.fx=syncFixoPick;c.fxSrc='manual';c.cat=f.cat;c.checked=true;c.rev=true;syncFixoPick=null;desenharSyncFixos();renderSyncPreview();}
 function confirmarMergeSync(){
-  var cands=syncCands.filter(function(c){return c.checked;});
-  var rejeitados=syncCands.filter(function(c){return !c.checked;});
-  if(!cands.length&&!rejeitados.length){toast('Nada para processar.');return;}
-  if(!db.pluggySeen)db.pluggySeen={};
-  if(!db.pluggyIgnored)db.pluggyIgnored={};
-  if(!db.contas)db.contas=[];
-  if(!db.pluggyAccs)db.pluggyAccs={};
-  // Resolve o cartão (de→para) de cada conta CREDIT pela CONFIG: existente | criar | ignorar.
-  var cardResolved={};
-  function resolveCard(c){
-    var accId=c.accountId;
-    if(cardResolved[accId]!=null)return cardResolved[accId];
-    var sel=(db.pluggyAccs[accId]||{}).ccId,ccId;
-    if(sel==='ignore'){cardResolved[accId]='ignore';return 'ignore';}
-    if(sel!=null&&sel!=='new'&&db.cartoes.some(function(x){return x.id===+sel;}))ccId=+sel;
-    else{var nome=(db.pluggyAccs[accId]||{}).name||'Cartão';var nc={id:db.nid++,nome:nome,limite:0,fecha:1,vence:10};db.cartoes.push(nc);ccId=nc.id;if(db.pluggyAccs[accId])db.pluggyAccs[accId].ccId=ccId;}
-    cardResolved[accId]=ccId;return ccId;
-  }
-  // Resolve conta bancária por plAccId (cria com o nome do banco se faltar).
-  function resolveConta(c){
-    if(!c.plAccId)return null;
-    var ct=db.contas.find(function(x){return x.plAccId===c.plAccId;});
-    if(!ct){
-      var base=c.banco||'Banco',nome=base,n=2;
-      while(db.contas.some(function(x){return x.nome===nome;}))nome=base+' '+(n++); // evita nomes iguais
-      ct={id:db.nid++,nome:nome,plAccId:c.plAccId,itemId:c.plItemId};db.contas.push(ct);
-    }
-    return ct.id;
-  }
-  var existParc={};db.ccLancs.forEach(function(l){var k=ccParcKey(l);if(k)existParc[k]=true;});
-  var addL=0,addC=0,novosBank=[],nSup=0;
-  // Fixo pago → ocorr deleted (sub) no mês do CICLO (f.mk = cicloMesKey), ligado ao débito real.
-  function suprimirFixoSync(f,subVal){
-    var idx=db.ocorrs.findIndex(function(o){return o.gid===f.gid&&o.mk===f.mk;});
-    var ov={id:idx>=0?db.ocorrs[idx].id:db.noid++,gid:f.gid,mk:f.mk,desc:'',val:0,dia:0,cat:'',tipo:'',deleted:true,sub:true,subVal:subVal};
-    if(idx>=0)db.ocorrs[idx]=ov;else db.ocorrs.push(ov);
-  }
-  cands.forEach(function(c){
-    if(c.target==='lancs'){
-      var nl={id:db.nid++,desc:c.desc,val:c.val,data:c.data,cat:c.cat,tipo:c.tipo,sub:'imp',plId:c.plId,contaId:resolveConta(c),csvKey:c.data+'|'+c.desc+'|'+c.val};
-      db.lancs.push(nl);novosBank.push(nl);addL++;
-      if(c.fx){var fx=syncFx(c.fx);if(fx){nl.subGid=fx.gid;suprimirFixoSync(fx,nl.val);nSup++;}}
-      return;
-    }
-    var ccId=resolveCard(c);
-    if(ccId==='ignore')return;
-    if(c.installmentGroup){
-      // Replica a compra parcelada em N meses (1 débito → N parcelas), como no import de fatura.
-      var g=c.installmentGroup,pid='pl'+ccId+'§'+dkNorm(c.desc)+'§'+g.total;
-      for(var i=1;i<=g.total;i++){
-        var d=shiftMonth(g.firstDate,i-1),key=ccParcKeyParts(ccId,c.desc,c.val,i,g.total);
-        if(existParc[key])continue; // já existe (manual ou sync anterior)
-        db.ccLancs.push({id:db.nid++,ccId:ccId,desc:c.desc,val:c.val,data:d,cat:c.cat,titular:c.titular||'eu',
-          sub:'pa',pn:i,pt:g.total,pid:pid,plId:(i===1?c.plId:undefined),csvKey:d+'|'+c.desc+'|'+c.val});
-        existParc[key]=true;addC++;
-      }
-      (c.plIds||[]).forEach(function(p){if(p)db.pluggySeen[p]=true;});
-      return;
-    }
-    db.ccLancs.push({id:db.nid++,ccId:ccId,desc:c.desc,val:c.val,data:c.data,cat:c.cat,titular:c.titular||'eu',
-      sub:'av',plId:c.plId,csvKey:c.data+'|'+c.desc+'|'+c.val});addC++;
-  });
-  var nAnc=gravarAncoras(syncAncoras);syncAncoras=[];
-  // Fixos marcados "pago por fora" (sem lançamento neste sync): suprime sem vínculo.
-  syncFixosSup.forEach(function(f){if(f.fora&&!syncFxDono(syncFxKey(f.gid,f.mk))){suprimirFixoSync(f,0);nSup++;}});
-  // Aprende: descrição → fixo (vínculos com "lembrar") e descrição → categoria (trocada à mão, sem fixo).
-  if(!db.syncRegrasFixo)db.syncRegrasFixo={};
-  if(!db.syncRegrasCat)db.syncRegrasCat={};
-  var nReg=0;
-  cands.forEach(function(c){
-    var k=regraKey(c.desc);if(!k)return;
-    if(c.fx&&c.lembrar!==false){var f=syncFx(c.fx);if(f&&db.syncRegrasFixo[k]!==f.gid){db.syncRegrasFixo[k]=f.gid;nReg++;}}
-    else if(!c.fx&&c.cat&&c.cat!==c.catOrig){var t=c.target==='cc'?'e':c.tipo;if(db.syncRegrasCat[t+'|'+k]!==c.cat){db.syncRegrasCat[t+'|'+k]=c.cat;nReg++;}}
-  });
-  // Registros desmarcados → memória de "não importar" (não reaparecem no próximo sync).
-  var nIgn=0;
-  rejeitados.forEach(function(c){
-    var ids=(c.plIds&&c.plIds.length)?c.plIds:(c.plId?[c.plId]:[]);
-    ids.forEach(function(p){if(p&&!db.pluggyIgnored[p]){db.pluggyIgnored[p]={desc:c.desc,val:c.val,data:c.data,target:c.target};nIgn++;}});
-  });
-  // Marca d'água avança só agora (triagem concluída): próximo sync parte desta data.
-  db.pluggyLastSync=new Date().toISOString().slice(0,10);
+  var r=core.importarTriagem(db,{cands:syncCands,fixosSup:syncFixosSup,ancoras:syncAncoras,hoje:hoje()});
+  if(!r.ok){toast(r.mensagem);return;}
+  if(r.ancoras.length)log('ciclo_ancora',{ancoras:r.ancoras});
+  syncAncoras=[];
   var sfm=document.getElementById('sync-from');if(sfm)sfm.value=syncFromDefault();
   atualizarSyncHint();
-  log('pluggy_merge',{lancs:addL,cc:addC,fixosSup:nSup,ignorados:nIgn,ancoras:nAnc,regras:nReg});
-  syncFaturas();salvar();render();
+  log(r.log[0],r.log[1]);
+  salvar();render();
   fechar('ov-sync');fechar('ov-sync-item');fechar('ov-sync-fixos');
-  var msg='✓ '+(addL+addC)+' importado(s)';
-  if(nIgn)msg+=' · '+nIgn+' ignorado(s)';
-  if(nSup)msg+=' · '+nSup+' fixo(s) baixado(s)';
-  if(nReg)msg+=' · '+nReg+' regra(s) aprendida(s)';
+  var msg='✓ '+(r.lancs+r.cc)+' importado(s)';
+  if(r.ignorados)msg+=' · '+r.ignorados+' ignorado(s)';
+  if(r.fixosSup)msg+=' · '+r.fixosSup+' fixo(s) baixado(s)';
+  if(r.regras)msg+=' · '+r.regras+' regra(s) aprendida(s)';
   toast(msg);
 }
 function selecionarArquivoCartao(ccId){
@@ -3660,19 +3234,10 @@ function renderRevisar(){
   document.getElementById('rev-list').innerHTML=h;
 }
 function recatRow(origem,id,novaCat){
-  if(origem==='lanc'){
-    var alvo=db.lancs.find(function(x){return x.id===id;});if(!alvo)return;
-    if(alvo.sub==='pa'&&alvo.pid!=null){db.lancs.forEach(function(x){if(x.sub==='pa'&&x.pid===alvo.pid)x.cat=novaCat;});}
-    else alvo.cat=novaCat;
-    log('recat',{origem:origem,id:id,cat:novaCat,serie:alvo.sub==='pa'});
-    salvar();
-  }else{
-    var alvc=(db.ccLancs||[]).find(function(x){return x.id===id;});if(!alvc)return;
-    if(alvc.sub==='pa'&&alvc.pid!=null){db.ccLancs.forEach(function(x){if(x.sub==='pa'&&x.pid===alvc.pid)x.cat=novaCat;});}
-    else alvc.cat=novaCat;
-    log('recat',{origem:origem,id:id,cat:novaCat,serie:alvc.sub==='pa'});
-    syncFaturas();salvar();
-  }
+  var r=core.recategorizar(db,{origem:origem,id:id,cat:novaCat});
+  if(!r.ok)return;
+  log(r.log[0],r.log[1]);
+  salvar();
   toast('✓ Categoria atualizada');render();
 }
 // ── EVOLUÇÃO (últimos 12 meses, com drill-down por mês) ──
@@ -4194,26 +3759,11 @@ function renderCats(){
   document.getElementById('cr').innerHTML=db.catsR.map(function(c,i){return catRow('r',c,i);}).join('')||'<div style="font-size:12px;color:#7b80a0">Nenhuma categoria.</div>';
   document.getElementById('ce').innerHTML=db.catsE.map(function(c,i){return catRow('e',c,i);}).join('')||'<div style="font-size:12px;color:#7b80a0">Nenhuma categoria.</div>';
 }
-function addCat(t){var inp=document.getElementById(t==='r'?'ncr':'nce');var v=inp.value.trim();if(!v)return;var arr=t==='r'?db.catsR:db.catsE;if(arr.indexOf(v)>=0){toast('Já existe');return;}arr.push(v);log('cat_add',{tipo:t,cat:v});inp.value='';salvar();renderCats();}
-// Conta registros que usam uma categoria (todos os meses, todas as fontes).
-// sub='fat' é excluído (cat fixa 'Cartão de Crédito', regerada por syncFaturas).
-function contarCatUso(t,cat){
-  var n=0;
-  db.lancs.forEach(function(l){if(l.sub!=='fat'&&l.tipo===t&&l.cat===cat)n++;});
-  if(t==='e')(db.ccLancs||[]).forEach(function(l){if(l.cat===cat)n++;});
-  db.fixos.forEach(function(f){if(f.tipo===t&&f.cat===cat)n++;});
-  (db.ocorrs||[]).forEach(function(o){if(!o.deleted&&o.tipo===t&&o.cat===cat)n++;});
-  return n;
-}
+function addCat(t){var inp=document.getElementById(t==='r'?'ncr':'nce');if(!inp.value.trim())return;var r=core.adicionarCategoria(db,{tipo:t,cat:inp.value});if(!r.ok){toast(r.mensagem);return;}log(r.log[0],r.log[1]);inp.value='';salvar();renderCats();}
+// Uso/reescrita de categorias em todas as fontes e meses: core/categorias.js.
+function contarCatUso(t,cat){return core.contarCatUso(db,t,cat);}
 var editCatCtx=null;
-// Reescreve a categoria (antigo→novo) em todos os registros de todas as fontes/meses.
-function reescreverCat(t,antigo,novo){
-  db.lancs.forEach(function(l){if(l.sub!=='fat'&&l.tipo===t&&l.cat===antigo)l.cat=novo;});
-  if(t==='e')(db.ccLancs||[]).forEach(function(l){if(l.cat===antigo)l.cat=novo;});
-  db.fixos.forEach(function(f){if(f.tipo===t&&f.cat===antigo)f.cat=novo;});
-  (db.ocorrs||[]).forEach(function(o){if(!o.deleted&&o.tipo===t&&o.cat===antigo)o.cat=novo;});
-  var rc=db.syncRegrasCat||{};Object.keys(rc).forEach(function(k){if(k.indexOf(t+'|')===0&&rc[k]===antigo)rc[k]=novo;});
-}
+function reescreverCat(t,antigo,novo){core.reescreverCat(db,t,antigo,novo);}
 function editCat(t,i){
   var cat=t==='r'?db.catsR[i]:db.catsE[i];if(cat==null)return;
   editCatCtx={t:t,cat:cat};
@@ -4231,14 +3781,10 @@ function confirmarEditCat(){
   if(!editCatCtx)return;
   var t=editCatCtx.t,antigo=editCatCtx.cat;
   var novo=document.getElementById('editcat-nome').value.trim();
-  if(!novo){toast('Informe o nome');return;}
-  if(novo===antigo){fechar('ov-editcat');return;}
-  var arr=t==='r'?db.catsR:db.catsE;
-  if(arr.indexOf(novo)>=0){toast('Já existe uma categoria com esse nome.');return;}
-  var idx=arr.indexOf(antigo);if(idx<0){fechar('ov-editcat');return;}
-  arr[idx]=novo;
-  reescreverCat(t,antigo,novo);
-  log('cat_rename',{tipo:t,de:antigo,para:novo});
+  var r=core.renomearCategoria(db,{tipo:t,de:antigo,para:novo});
+  if(!r.ok&&r.erro!=='nao_encontrado'){toast(r.mensagem);return;}
+  if(!r.ok||r.inalterado){fechar('ov-editcat');return;}
+  log(r.log[0],r.log[1]);
   editCatCtx=null;fechar('ov-editcat');salvar();toast('✓ Categoria renomeada');renderCats();render();
 }
 // Alterna o modal para o painel de exclusão (com reatribuição obrigatória)
@@ -4263,14 +3809,10 @@ function editcatIrExcluir(){
 function confirmarDelCat(){
   if(!editCatCtx)return;
   var t=editCatCtx.t,cat=editCatCtx.cat;
-  var afetados=contarCatUso(t,cat),nova=null;
-  if(afetados>0){
-    nova=document.getElementById('delcat-target').value;
-    if(!nova){toast('Escolha a categoria de destino.');return;}
-    reescreverCat(t,cat,nova);
-  }
-  var arr=t==='r'?db.catsR:db.catsE;var idx=arr.indexOf(cat);if(idx>=0)arr.splice(idx,1);
-  log('cat_del',{tipo:t,cat:cat,afetados:afetados,movidoPara:nova});
+  var r=core.excluirCategoria(db,{tipo:t,cat:cat,para:contarCatUso(t,cat)>0?document.getElementById('delcat-target').value:null});
+  if(!r.ok){toast(r.mensagem);return;}
+  var afetados=r.afetados,nova=r.para;
+  log(r.log[0],r.log[1]);
   editCatCtx=null;fechar('ov-editcat');salvar();renderCats(); // lista desatualizada → toque abriria a categoria errada
   toast('Categoria excluída'+(afetados>0?' · '+afetados+' movido(s) para '+nova:''));render();
 }
@@ -4305,17 +3847,10 @@ async function init(){
     document.getElementById('user-email').textContent = currentUser.email || '';
     await iniciarDados();
     if(!(await carregarDados())) setTimeout(function(){toast('⚠ Não consegui carregar seus dados da nuvem. Nada será gravado — verifique a conexão e reabra o app.',8000);},600);
-    migrarDados();
-    var _rp=(!db.migParcCSV)?reprocessarParcelasFaturaCSV():null;
-    db.migParcCSV=1;
-    var _rc=(!db.migReconcParc2)?reconciliarParcelasExistentes():null;
-    db.migReconcParc2=1;
-    var _dd=(!db.migDedupCase)?dedupCCLancsCase():null;
-    db.migDedupCase=1;
-    var _mc=(!db.migCicloUtil1)?migrarCicloDiaUtil():null;
-    db.migCicloUtil1=1;
-    var _fv=(!db.migFixoVinc1)?repararVinculosFixos():null;
-    db.migFixoVinc1=1;
+    var mg=core.migrar(db);
+    mg.logs.forEach(function(l){log(l[0],l[1]);});
+    var _rp=mg.resultados.migParcCSV,_rc=mg.resultados.migReconcParc2,_dd=mg.resultados.migDedupCase,
+        _mc=mg.resultados.migCicloUtil1,_fv=mg.resultados.migFixoVinc1;
     ajustarCicloInicial();
     syncFaturas();
     salvar();
@@ -4345,14 +3880,14 @@ async function iniciarDados(){
 // A tela só inicia depois que o core carrega. O import map acrescenta ?v=APP_VERSION a cada
 // arquivo do core — inclusive nos imports internos entre eles —, para o cache de 10 min das
 // Pages nunca misturar arquivos de versões diferentes. Novo arquivo em core/ → incluir aqui e no sw.js.
-var CORE_ARQS=['index','datas','ciclo','fixos','cartoes','parcelas','resumos'];
+var CORE_ARQS=['index','datas','ciclo','fixos','cartoes','parcelas','resumos','categorias','importacao','migracoes','comandos'];
 var core=null;
 function carregarCore(){
   var im={};
   CORE_ARQS.forEach(function(a){var u=new URL('core/'+a+'.js',location.href).href;im[u]=u+'?v='+APP_VERSION;});
   var s=document.createElement('script');s.type='importmap';s.textContent=JSON.stringify({imports:im});
   document.head.appendChild(s);
-  return import('./core/index.js').then(function(m){core=m;});
+  return import('./core/index.js').then(function(m){core=m;SCHEMA_VERSION=m.SCHEMA_VERSION;});
 }
 // Falha de rede ao carregar o core (1ª visita, antes do cache do SW): recarrega a página uma vez
 // sozinho — o navegador não refaz um import que falhou sem recarregar.

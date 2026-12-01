@@ -1,6 +1,6 @@
-var CACHE = 'ff-v135';
+var CACHE = 'ff-v136';
 // Arquivos do core/ (regras) — mesma lista de CORE_ARQS no index.html (um teste confere).
-var CORE = ['index', 'datas', 'ciclo', 'fixos', 'cartoes', 'parcelas', 'resumos'];
+var CORE = ['index', 'datas', 'ciclo', 'fixos', 'cartoes', 'parcelas', 'resumos', 'categorias', 'importacao', 'migracoes', 'comandos'];
 var VER = CACHE.replace('ff-', '');
 var SHELL = ['/financas-facil/', '/financas-facil/index.html'].concat(
   CORE.map(function(a) { return '/financas-facil/core/' + a + '.js?v=' + VER; })

@@ -1,6 +1,6 @@
 """Casos de teste E2E — cada um age como um usuário (toca, digita, escolhe arquivo) e confere
 a tela e o que foi gravado no Supabase (falso). Organizados pelas seções do CLAUDE.md."""
-import io, json
+import io, json, re
 from harness import teste, check, eq, brl
 import fixtures as fx
 
@@ -204,6 +204,39 @@ def t_load_falha(app):
     app.js("()=>{db.lancs.push({id:999,desc:'x',val:1,data:'2026-11-01',cat:'Outros',tipo:'e',sub:'av'});salvar();}")
     app.page.wait_for_timeout(1200)
     eq(app.be.patches, [], 'nenhum PATCH')
+
+
+@teste('Infra', 'core/ carregado com ?v=APP_VERSION em todos os arquivos; listas do index e do sw.js batem')
+def t_core_carga(app):
+    reqs = []
+    app.page.on('request', lambda r: reqs.append(r.url))
+    app.abrir()
+    import os, re
+    from harness import ROOT
+    v = app.js('()=>APP_VERSION')
+    nomes = [n for n in reqs if '/core/' in n]
+    arqs = sorted(f[:-3] for f in os.listdir(os.path.join(ROOT, 'core')) if f.endswith('.js'))
+    eq(sorted(app.js('()=>CORE_ARQS')), arqs, 'CORE_ARQS do index.html lista todos os arquivos de core/')
+    sw = open(os.path.join(ROOT, 'sw.js'), encoding='utf8').read()
+    eq(sorted(re.findall(r"'(\w+)'", re.search(r'var CORE = \[([^\]]*)\]', sw).group(1))), arqs, 'CORE do sw.js lista todos os arquivos de core/')
+    for a in arqs:
+        check(any(n.endswith('/core/%s.js?v=%s' % (a, v)) for n in nomes), 'core/%s.js deveria carregar com ?v=%s — carregados: %s' % (a, v, nomes))
+    check(not any(n.endswith('.js') for n in nomes), 'nenhum arquivo do core carregado sem versão: %s' % nomes)
+
+
+@teste('Infra', 'falha de rede ao carregar o core/: recarrega sozinho uma vez e abre')
+def t_core_retry(app):
+    falhas = []
+    def rota(route):
+        if not falhas:
+            falhas.append(route.request.url)
+            return route.abort()
+        return route.continue_()
+    app.page.route(re.compile(r'.*/core/ciclo\.js.*'), rota)
+    app.abrir()
+    eq(len(falhas), 1, 'primeira tentativa falhou')
+    check(app.visivel('#app-screen'), 'app abriu depois de recarregar')
+    eq(app.js("()=>sessionStorage.getItem('ff_core_retry')"), None, 'marca de nova tentativa limpa após sucesso')
 
 
 @teste('Infra', 'schemaVersion: dados antigos recebem a versão atual ao abrir')

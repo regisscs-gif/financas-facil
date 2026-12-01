@@ -632,7 +632,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v134';
+var APP_VERSION = 'v135';
 
 var currentUser = null;
 var accessToken = null;
@@ -948,60 +948,30 @@ function emo(c){
   for(var i=0;i<keys.length;i++){var k=keys[i].toLowerCase();if(k.length>=4&&cl.includes(k))return EMO[keys[i]];}
   return'📁';
 }
-function pad(n){return n<10?'0'+n:''+n;}
+function pad(n){return core.pad(n);}
 function fmt(v){return 'R$ '+Math.abs(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function hoje(){var d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
-function mesKey(m,y){return y+'-'+pad(m+1);}
-function avanca(y,m1,d,j){var dt=new Date(y,m1-1+j,d);return dt.getFullYear()+'-'+pad(dt.getMonth()+1)+'-'+pad(dt.getDate());}
+function mesKey(m,y){return core.mesKey(m,y);}
+function avanca(y,m1,d,j){return core.avanca(y,m1,d,j);}
 
 // ── CICLO FINANCEIRO ─────────────────────────────────────
-// Ciclo custom (diaInicio=25): ciclo "Maio" = 25/abr a 24/mai. O início de cada ciclo é:
-//   1) a âncora gravada em cfg.iniCiclo[mk] (dia em que o salário caiu de fato), senão
-//   2) a regra: dia diaInicio do mês anterior, recuado p/ o dia útil anterior quando cai em
-//      fim de semana/feriado (cfg.anteciparUtil, padrão ligado). Ex.: 25/10/2026 é domingo →
-//      o ciclo de Novembro começa em 23/10 (sexta) e o de Outubro termina em 22/10.
-// O fim de um ciclo é sempre o dia anterior ao início do seguinte (sem buracos/sobreposição).
+// As regras moram em core/ciclo.js (início pela âncora cfg.iniCiclo ou pela regra do dia útil;
+// fim = véspera do próximo início). Aqui só cascas que passam o cfg atual. Durante a prévia de
+// import/sync, cicloIniTmp sobrepõe âncoras provisórias (comAncoras) sem gravar nada.
 var ANCORA_JANELA=7;  // dias em torno do início-regra em que um depósito de salário ancora o ciclo
 var cicloIniTmp=null; // âncoras provisórias (preview de import/sync), só durante o cálculo
-var _cicloCache={},_feriadosCache={};
-function ymd(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
-function addDiasStr(s,n){var d=new Date(s+'T12:00:00');d.setDate(d.getDate()+n);return ymd(d);}
-function difDias(a,b){return Math.round((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/86400000);}
-function cicloCustom(){var c=db.cfg||{};return c.modelo==='custom'&&c.diaInicio>1;}
-// Feriados nacionais (bancos fechados): fixos + Carnaval (seg/ter), Sexta-feira Santa e Corpus Christi.
-function feriadosBR(y){
-  if(_feriadosCache[y])return _feriadosCache[y];
-  var a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),
-      h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),
-      mes=Math.floor((h+l-7*m+114)/31),dia=((h+l-7*m+114)%31)+1;
-  var pascoa=y+'-'+pad(mes)+'-'+pad(dia),set={};
-  ['01-01','04-21','05-01','09-07','10-12','11-02','11-15','12-25'].forEach(function(x){set[y+'-'+x]=true;});
-  if(y>=2024)set[y+'-11-20']=true; // Consciência Negra (Lei 14.759/2023)
-  [-48,-47,-2,60].forEach(function(n){set[addDiasStr(pascoa,n)]=true;});
-  return(_feriadosCache[y]=set);
-}
-function ehDiaUtil(s){var w=new Date(s+'T12:00:00').getDay();return w!==0&&w!==6&&!feriadosBR(+s.slice(0,4))[s];}
-// Início do ciclo (m,y) pela regra, sem âncora.
-function cicloIniRegra(m,y){
-  var s=ymd(new Date(y,m-1,db.cfg.diaInicio,12));
-  if(db.cfg.anteciparUtil!==false){for(var g=0;g<10&&!ehDiaUtil(s);g++)s=addDiasStr(s,-1);}
-  return s;
-}
-function cicloIniAncora(mk){
-  if(cicloIniTmp&&cicloIniTmp[mk])return cicloIniTmp[mk];
-  return((db.cfg&&db.cfg.iniCiclo)||{})[mk]||null;
-}
-function cicloIni(m,y){return cicloIniAncora(mesKey(m,y))||cicloIniRegra(m,y);}
-// {ini,fim} do ciclo (m,y) como strings YYYY-MM-DD (m 0-based; aceita -1/12, normaliza).
-function getCicloStr(m,y){
-  var n=new Date(y,m,1);m=n.getMonth();y=n.getFullYear();
-  if(!cicloCustom())return{ini:y+'-'+pad(m+1)+'-01',fim:ymd(new Date(y,m+1,0,12))};
-  var nm=m+1,ny=y;if(nm>11){nm=0;ny++;}
-  var mk=mesKey(m,y),mk2=mesKey(nm,ny),cfg=db.cfg;
-  var k=mk+'|'+cfg.diaInicio+'|'+(cfg.anteciparUtil===false?0:1)+'|'+(cicloIniAncora(mk)||'')+'|'+(cicloIniAncora(mk2)||'');
-  return _cicloCache[k]||(_cicloCache[k]={ini:cicloIni(m,y),fim:addDiasStr(cicloIni(nm,ny),-1)});
-}
-function getCiclo(m,y){var c=getCicloStr(m,y);return{ini:new Date(c.ini+'T12:00:00'),fim:new Date(c.fim+'T12:00:00')};}
+// db visto pelas regras: com as âncoras provisórias por cima do cfg, quando houver.
+function dbCiclo(){return cicloIniTmp?Object.assign({},db,{cfg:core.cfgComAncoras(db.cfg,cicloIniTmp)}):db;}
+function ymd(d){return core.ymd(d);}
+function addDiasStr(s,n){return core.addDiasStr(s,n);}
+function difDias(a,b){return core.difDias(a,b);}
+function cicloCustom(){return core.cicloCustom(db.cfg);}
+function feriadosBR(y){return core.feriadosBR(y);}
+function ehDiaUtil(s){return core.ehDiaUtil(s);}
+function cicloIniRegra(m,y){return core.cicloIniRegra(db.cfg,m,y);}
+function cicloIniAncora(mk){return core.cicloIniAncora(dbCiclo().cfg,mk);}
+function getCicloStr(m,y){return core.getCicloStr(dbCiclo().cfg,m,y);}
+function getCiclo(m,y){return core.getCiclo(dbCiclo().cfg,m,y);}
 
 // Label do ciclo atual
 function getCicloLabel(m, y) {
@@ -1013,21 +983,9 @@ function getCicloLabel(m, y) {
   return MESES[m]+' '+y;
 }
 
-// Verifica se uma data (string yyyy-mm-dd) pertence ao ciclo m/y
-// Comparação por string YYYY-MM-DD evita problemas de fuso e inclui corretamente o último dia
-function pertenceCiclo(dataStr, m, y) {
-  var c = getCicloStr(m, y);
-  return dataStr >= c.ini && dataStr <= c.fim;
-}
-// mesKey do CICLO a que uma data pertence (não o mês-calendário cru). Ex.: no ciclo custom
-// dia 25, um débito de 25/09 pertence ao ciclo de Outubro → "2026-10". Usado na supressão de
-// fixos, que deve casar com o mês em que o fixo é exibido (fixosVigentes(curM,curY)).
-// Deriva de pertenceCiclo (fonte única: respeita dia útil e âncoras).
-function cicloMesKey(dataStr){
-  var p=dataStr.split('-'),y=+p[0],m=+p[1]-1;
-  for(var j=0;j<=2;j++){var d=new Date(y,m+j,1);if(pertenceCiclo(dataStr,d.getMonth(),d.getFullYear()))return mesKey(d.getMonth(),d.getFullYear());}
-  return mesKey(m,y);
-}
+function pertenceCiclo(dataStr,m,y){return core.pertenceCiclo(dbCiclo().cfg,dataStr,m,y);}
+// mesKey do CICLO a que uma data pertence (não o mês-calendário cru) — chave da supressão de fixos.
+function cicloMesKey(dataStr){return core.cicloMesKey(dbCiclo().cfg,dataStr);}
 
 // Ajusta curM/curY para o ciclo correto ao abrir o app
 function ajustarCicloInicial() {
@@ -1035,28 +993,8 @@ function ajustarCicloInicial() {
   curY=+p[0];curM=+p[1]-1;
 }
 
-// Âncora no salário real: depósito de receita (80–125% do maior fixo de receita do ciclo)
-// até ANCORA_JANELA dias antes/depois do início-regra de um ciclo → sugere iniciar o ciclo
-// no dia do depósito. itens: [{data,val,tipo,desc}]. Uma sugestão por ciclo (valor mais próximo).
-function sugerirAncorasCiclo(itens){
-  if(!cicloCustom())return[];
-  var best={};
-  itens.forEach(function(r){
-    if(r.tipo!=='r'||!r.data)return;
-    var p=r.data.split('-');
-    for(var j=0;j<=2;j++){
-      var d=new Date(+p[0],+p[1]-1+j,1),m=d.getMonth(),y=d.getFullYear(),mk=mesKey(m,y);
-      var regra=cicloIniRegra(m,y),dif=difDias(r.data,regra);
-      if(Math.abs(dif)>ANCORA_JANELA)continue;
-      var fx=null;db.fixos.forEach(function(f){if(f.tipo==='r'&&f.ini<=mk&&(f.fim===null||f.fim>mk)&&(!fx||f.val>fx.val))fx=f;});
-      if(!fx||r.val<fx.val*0.8||r.val>fx.val*1.25)continue;
-      if(r.data===((db.cfg.iniCiclo||{})[mk]||regra))continue; // já começa nesse dia
-      var dv=Math.abs(r.val-fx.val);
-      if(!best[mk]||dv<best[mk]._dv)best[mk]={mk:mk,data:r.data,regra:regra,desc:r.desc,val:r.val,checked:true,_dv:dv};
-    }
-  });
-  return Object.keys(best).sort().map(function(k){return best[k];});
-}
+// Sugestões de âncora do ciclo no dia em que o salário caiu (regras em core/ciclo.js).
+function sugerirAncorasCiclo(itens){return core.sugerirAncorasCiclo(db.cfg,db.fixos,itens);}
 // Executa fn com as âncoras marcadas aplicadas provisoriamente (preview).
 function comAncoras(sug,fn){
   var prev=cicloIniTmp;cicloIniTmp={};
@@ -1151,65 +1089,12 @@ function renderCfg() {
   atualizarBtnIgnorados();
   renderCats();
 }
-function fixosVigentes(m,y){
-  var mk=mesKey(m,y),base={};
-  db.fixos.forEach(function(f){if(f.ini<=mk&&(f.fim===null||f.fim>mk)){if(!base[f.gid]||f.ini>base[f.gid].ini)base[f.gid]=f;}});
-  var result=[];
-  Object.keys(base).forEach(function(gid){
-    var f=base[gid],ov=db.ocorrs.find(function(o){return o.gid===+gid&&o.mk===mk;});
-    if(ov){if(!ov.deleted)result.push({gid:+gid,desc:ov.desc,val:ov.val,dia:ov.dia,cat:ov.cat,tipo:ov.tipo,override:true});}
-    else result.push({gid:f.gid,desc:f.desc,val:f.val,dia:f.dia,cat:f.cat,tipo:f.tipo,override:false});
-  });
-  return result;
-}
-
-function periodoFatura(cc,m,y){
-  var dF=cc.fecha||10;
-  var lastFim=new Date(y,m+1,0).getDate();
-  var lastIni=new Date(y,m,0).getDate();
-  var dFim=Math.min(dF,lastFim);
-  var dIni=Math.min(dF,lastIni)+1;
-  var ini=new Date(y,m-1,dIni);
-  var fim=new Date(y,m,dFim,23,59,59);
-  return {ini:ini,fim:fim};
-}
-function gastosCC(ccId,m,y){
-  var cc=db.cartoes.find(function(c){return c.id===ccId;});
-  if(!cc)return[];
-  var mk=mesKey(m,y);
-  var p=periodoFatura(cc,m,y);
-  return db.ccLancs.filter(function(l){
-    if(l.ccId!==ccId)return false;
-    if(l.fatMk)return l.fatMk===mk;   // forçado a uma fatura específica (ex.: compra pós-fechamento adicionada na conferência)
-    var d=new Date(l.data+'T12:00:00');
-    return d>=p.ini&&d<=p.fim;
-  });
-}
-function totalFaturaEu(ccId,m,y){return gastosCC(ccId,m,y).filter(function(l){return l.titular==='eu';}).reduce(function(s,l){return s+l.val;},0);}
-
-function syncFaturas(){
-  db.lancs=db.lancs.filter(function(l){return l.sub!=='fat';});
-  var combos={};
-  db.ccLancs.forEach(function(l){
-    var cc=db.cartoes.find(function(c){return c.id===l.ccId;});if(!cc)return;
-    if(l.fatMk){combos[l.ccId+':'+l.fatMk]={ccId:l.ccId,m:+l.fatMk.split('-')[1]-1,y:+l.fatMk.split('-')[0]};return;}
-    var parts=l.data.split('-');var ey=+parts[0],em0=+parts[1]-1;
-    for(var delta=-1;delta<=2;delta++){
-      var tm=em0+delta,ty=ey;
-      if(tm<0){tm+=12;ty--;}if(tm>11){tm-=12;ty++;}
-      var p=periodoFatura(cc,tm,ty);var d=new Date(l.data+'T12:00:00');
-      if(d>=p.ini&&d<=p.fim){combos[l.ccId+':'+mesKey(tm,ty)]={ccId:l.ccId,m:tm,y:ty};break;}
-    }
-  });
-  Object.keys(combos).forEach(function(key){
-    var c=combos[key];var cc=db.cartoes.find(function(x){return x.id===c.ccId;});if(!cc)return;
-    var total=totalFaturaEu(c.ccId,c.m,c.y);if(total<=0)return;
-    var lastDayV=new Date(c.y,c.m+2,0).getDate();var dV=Math.min(cc.vence||1,lastDayV);
-    var venceData=avanca(c.y,c.m+2,dV,0);
-    var desc='Fatura '+cc.nome+' '+MESES[c.m].substr(0,3)+'/'+c.y;
-    db.lancs.push({id:db.nid++,desc:desc,val:total,data:venceData,cat:'Cartão de Crédito',tipo:'e',sub:'fat',ccId:c.ccId,ccMk:mesKey(c.m,c.y)});
-  });
-}
+function fixosVigentes(m,y){return core.fixosVigentes(db,m,y);}
+// Faturas: regras em core/cartoes.js. syncFaturas() depois de QUALQUER mudança em ccLancs/cartoes.
+function periodoFatura(cc,m,y){return core.periodoFatura(cc,m,y);}
+function gastosCC(ccId,m,y){return core.gastosCC(db,ccId,m,y);}
+function totalFaturaEu(ccId,m,y){return core.totalFaturaEu(db,ccId,m,y);}
+function syncFaturas(){core.syncFaturas(db);}
 function migrarDados(){
   if((db.schemaVersion||0) < SCHEMA_VERSION) db.schemaVersion = SCHEMA_VERSION;
   var prefixes=db.cartoes.map(function(cc){return'Fatura '+cc.nome+' ';});
@@ -1220,22 +1105,10 @@ function migrarDados(){
   db.ccPagamentos=[];
 }
 
-function pertence(l,m,y){var p=l.data.split('-');return +p[0]===y&&+p[1]-1===m;}
-function lancsDoMes(m,y){
-  var cfg=db.cfg||{modelo:'cal',diaInicio:1};
-  if(cfg.modelo==='custom'&&cfg.diaInicio>1) return db.lancs.filter(function(l){return pertenceCiclo(l.data,m,y);});
-  return db.lancs.filter(function(l){return pertence(l,m,y);});
-}
-function somaR(m,y){
-  var r=lancsDoMes(m,y).filter(function(l){return l.tipo==='r';}).reduce(function(s,l){return s+l.val;},0);
-  r+=fixosVigentes(m,y).filter(function(f){return f.tipo==='r';}).reduce(function(s,f){return s+f.val;},0);
-  return r;
-}
-function somaE(m,y){
-  var e=lancsDoMes(m,y).filter(function(l){return l.tipo==='e';}).reduce(function(s,l){return s+l.val;},0);
-  e+=fixosVigentes(m,y).filter(function(f){return f.tipo==='e';}).reduce(function(s,f){return s+f.val;},0);
-  return e;
-}
+// Totais do ciclo: regras em core/resumos.js.
+function lancsDoMes(m,y){return core.lancsDoMes(dbCiclo(),m,y);}
+function somaR(m,y){return core.somaR(dbCiclo(),m,y);}
+function somaE(m,y){return core.somaE(dbCiclo(),m,y);}
 
 // ── UI ───────────────────────────────────────────────────
 var _toastT;
@@ -1647,64 +1520,17 @@ function lerFaturaXLSX(file){
   };
   reader.readAsArrayBuffer(file);
 }
-// Normaliza descrição p/ dedup: minúsculas, sem acento, sem espaços extras.
-function dkNorm(s){return (s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/\s+/g,' ').trim();}
-// Chave de dedup de lançamento de cartão NÃO-parcelado (data|desc normalizada|valor).
-function ccDKey(data,desc,val){return data+'|'+dkNorm(desc)+'|'+(Math.round(Math.abs(val)*100)/100);}
-// Chave de identidade de parcela (desc normalizada), independente da data.
-function ccParcKeyParts(ccId,base,val,pn,pt){return ccId+'§'+dkNorm(base)+'§'+(Math.round(Math.abs(val)*100)/100)+'§'+pn+'/'+pt;}
-// Identidade de uma parcela de cartão, independente da data (p/ dedup robusto).
-// Reconhece tanto o formato novo (sub='pa' + pn/pt) quanto o antigo (sufixo " I N/T" no desc).
-function ccParcKey(l){
-  if(l.sub==='pa'&&l.pn&&l.pt)return ccParcKeyParts(l.ccId,l.desc,l.val,l.pn,l.pt);
-  var m=(l.desc||'').match(/\sI(\d+)\/(\d+)$/);
-  if(m)return ccParcKeyParts(l.ccId,l.desc.replace(/\sI\d+\/\d+$/,'').trim(),l.val,m[1],m[2]);
-  return null;
-}
-// Extrai parcela do lançamento "Desc I N/T" → {pn,pt,base} ou null.
-function parseParcLanc(lanc){
-  var m=(lanc||'').match(/\bI(\d{1,2})\/(\d{1,2})$/i);
-  if(!m)return null;
-  var pn=parseInt(m[1],10),pt=parseInt(m[2],10);
-  if(pt>1&&pn>=1&&pn<=pt)return{pn:pn,pt:pt,base:lanc.replace(/\s*I\d{1,2}\/\d{1,2}$/i,'').trim()};
-  return null;
-}
-// Calcula dados de parcela + parcelas futuras (pn+1..pt) p/ uma linha de fatura importada.
-function parcelaFatura(lancamento,data,valor,existingParc,ccId){
-  var p=parseParcLanc(lancamento);
-  if(!p)return{isParcela:false,pn:0,pt:0,baseDesc:lancamento,futureDates:[]};
-  var dpp=data.split('-'),fy=+dpp[0],fm=+dpp[1],fd=+dpp[2],futuras=[];
-  for(var fk=1;fk<=p.pt-p.pn;fk++){
-    var fdata=avanca(fy,fm,fd,fk),fpn=p.pn+fk,flanc=p.base+' I'+fpn+'/'+p.pt;
-    futuras.push({data:fdata,lancamento:flanc,csvKey:fdata+'|'+flanc+'|'+valor,pn:fpn,pt:p.pt,
-      dup:!!existingParc[ccParcKeyParts(ccId,p.base,valor,fpn,p.pt)]});
-  }
-  return{isParcela:true,pn:p.pn,pt:p.pt,baseDesc:p.base,futureDates:futuras};
-}
-// ── Reconciliação parcela avulsa × pagamento real ──
-function normTxt(s){return (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();}
-function parcBaseDesc(desc){return (desc||'').replace(/\s*\(\d+\/\d+\)\s*$/,'').trim();}
-function mesAbs(s){var p=(s||'').split('-');return (+p[0])*12+(+p[1]);}
-// Procura uma parcela avulsa pendente (sub='pa', !pago) que case com um débito real:
-// valor ~ (tol max(10%,5)), descrição do débito CONTÉM a base da parcela, e mês ≤1 de
-// distância. Escolhe a de mês mais próximo. Retorna a parcela ou null.
-function matchParcelaPendente(desc,val,dataStr,usadas,cat){
-  // Casa por VALOR (parcela é fixa) + MÊS próximo. Descrição e categoria
-  // são só reforço de ranqueamento, não obrigatórias — o débito do banco
-  // muitas vezes não traz o nome do parcelamento (ex: "PIX TRANSF FOCA").
-  var nd=normTxt(desc),dAbs=mesAbs(dataStr),best=null,bestScore=-1;
-  db.lancs.forEach(function(l){
-    if(l.sub!=='pa'||l.pago||l.tipo!=='e')return;
-    if(usadas&&usadas[l.id])return;
-    if(Math.abs(l.val-val)>Math.max(l.val*0.02,1))return;
-    var diff=Math.abs(mesAbs(l.data)-dAbs);
-    if(diff>1)return;
-    var nb=normTxt(parcBaseDesc(l.desc));
-    var score=(nb&&nd.indexOf(nb)>=0?4:0)+(cat&&l.cat===cat?2:0)+(1-diff);
-    if(score>bestScore){best=l;bestScore=score;}
-  });
-  return best;
-}
+// Identidade de parcelas, dedup e reconciliação parcela avulsa × pagamento: core/parcelas.js.
+function dkNorm(s){return core.dkNorm(s);}
+function ccDKey(data,desc,val){return core.ccDKey(data,desc,val);}
+function ccParcKeyParts(ccId,base,val,pn,pt){return core.ccParcKeyParts(ccId,base,val,pn,pt);}
+function ccParcKey(l){return core.ccParcKey(l);}
+function parseParcLanc(lanc){return core.parseParcLanc(lanc);}
+function parcelaFatura(lancamento,data,valor,existingParc,ccId){return core.parcelaFatura(lancamento,data,valor,existingParc,ccId);}
+function normTxt(s){return core.normTxt(s);}
+function parcBaseDesc(desc){return core.parcBaseDesc(desc);}
+function mesAbs(s){return core.mesAbs(s);}
+function matchParcelaPendente(desc,val,dataStr,usadas,cat){return core.matchParcelaPendente(db,desc,val,dataStr,usadas,cat);}
 function parsearFaturaXLSX(rows){
   // Localiza cabeçalho: linha com "Data" em col[1]
   var headerIdx=-1;
@@ -3856,21 +3682,8 @@ var evoMesSel=null;// mesKey do mês selecionado no gráfico
 function setEvoTipo(v){evoTipo=v;evoCat='';renderEvolucao();}
 function setEvoCat(v){evoCat=v;renderEvolucao();}
 function setEvoMes(mk){evoMesSel=mk;renderEvolucao();}
-// Registros (normalizados) de um ciclo para o tipo dado, antes do filtro de categoria.
-// Conta: db.lancs exceto sub='fat' (agregado de fatura). Cartão (só despesa): db.ccLancs titular 'eu'.
-function evoRegistros(m,y,t){
-  var out=[];
-  db.lancs.forEach(function(l){
-    if(l.sub==='fat'||l.tipo!==t)return;
-    if(!pertenceCiclo(l.data,m,y))return;
-    out.push({desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'lanc',contaId:l.contaId,sub:l.sub,pn:l.pn,pt:l.pt});
-  });
-  if(t==='e')(db.ccLancs||[]).forEach(function(l){
-    if(l.titular!=='eu'||!pertenceCiclo(l.data,m,y))return;
-    out.push({desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'cc',ccId:l.ccId,sub:l.sub,pn:l.pn,pt:l.pt});
-  });
-  return out;
-}
+// Registros de um ciclo para o tipo dado (conta exceto 'fat' + cartão 'eu'): core/resumos.js.
+function evoRegistros(m,y,t){return core.evoRegistros(dbCiclo(),m,y,t);}
 function renderEvolucao(){
   var el=document.getElementById('evo-content');if(!el)return;
   // Janela de 12 ciclos terminando em curM/curY (mais antigo → mais recente)
@@ -3964,10 +3777,9 @@ function renderFixos(){
   el.innerHTML=h||'<div class="empty">Nenhum fixo. Toque + para criar.</div>';
 }
 function renderParc(){
-  var grupos={};db.lancs.filter(function(l){return l.sub==='pa';}).forEach(function(l){if(!grupos[l.pid])grupos[l.pid]={desc:l.desc.replace(/ \(\d+\/\d+\)$/,''),pt:l.pt,val:l.val,cat:l.cat,items:[],total:l.total};grupos[l.pid].items.push(l);});
-  var td=hoje();var el=document.getElementById('p-list');var keys=Object.keys(grupos);
-  if(!keys.length){el.innerHTML='<div class="empty">Nenhum parcelamento.</div>';return;}
-  el.innerHTML=keys.map(function(k){var g=grupos[k],pg=g.items.filter(function(l){return l.pago||l.data<=td;}).length,pct=Math.round((pg/g.pt)*100);var total=g.total||(g.val*g.pt);
+  var series=core.seriesParcelas(db,hoje());var el=document.getElementById('p-list');
+  if(!series.length){el.innerHTML='<div class="empty">Nenhum parcelamento.</div>';return;}
+  el.innerHTML=series.map(function(g){var k=g.pid,pg=g.pagas,pct=Math.round((pg/g.pt)*100);var total=g.total;
     return '<div class="card" style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;align-items:center"><b>'+emo(g.cat)+' '+escHtml(g.desc)+'</b><div style="display:flex;align-items:center;gap:8px"><span class="tag tprc">'+pg+'/'+g.pt+'</span><button onclick="excluirParcelamento('+k+')" style="background:none;border:none;color:#7b80a0;cursor:pointer;font-size:16px">🗑</button></div></div><div style="font-size:11px;color:#7b80a0;margin-top:4px">'+fmt(g.val)+'/parcela · Total: '+fmt(total)+'</div><div class="pw"><div class="pb" style="width:'+pct+'%;background:#818cf8"></div></div><div style="font-size:11px;color:#7b80a0;margin-top:3px">'+pct+'% concluído</div></div>';
   }).join('');
 }
@@ -3975,9 +3787,7 @@ function excluirParcelamento(pid){confirmar('Remover todas as parcelas?',functio
 // ── COFRINHOS (RESERVAS) ──────────────────────────────────
 var editCofId=null, movCofId=null, movTipo='entrada', _cofDetalheId=null;
 
-function cofSaldo(cofId){
-  return (db.cofrinhoMovs||[]).filter(function(m){return m.cofId===cofId;}).reduce(function(s,m){return s+m.val;},0);
-}
+function cofSaldo(cofId){return core.cofSaldo(db,cofId);}
 function renderCofrinhos(){
   var el=document.getElementById('cof-list');if(!el)return;
   var cofrinhos=db.cofrinhos||[];
@@ -4300,37 +4110,8 @@ function renderProj(){
   // Casa cada fixo a um débito real (avulso/importado) por categoria+valor; se
   // casar, o fixo conta pelo valor REAL e o débito sai das Variáveis; senão,
   // conta pelo planejado (mantém a barra preenchida). Parcelas em balde próprio.
-  var rec=somaR(curM,curY);
-  var mkComp=mesKey(curM,curY);
-  // Fixos de despesa vigentes no mês (versão por gid), pelo valor planejado,
-  // ignorando supressões (o fixo permanece no balde "Fixos" mesmo já debitado).
-  var fixDefs={};
-  db.fixos.forEach(function(f){
-    if(f.tipo!=='e')return;
-    if(f.ini<=mkComp&&(f.fim===null||f.fim>mkComp)){
-      if(!fixDefs[f.gid]||f.ini>fixDefs[f.gid].ini)fixDefs[f.gid]={gid:f.gid,val:f.val,cat:f.cat,ini:f.ini};
-    }
-  });
-  db.ocorrs.forEach(function(o){if(o.mk===mkComp&&!o.deleted&&fixDefs[o.gid])fixDefs[o.gid].val=o.val;});
-  var fixList=Object.keys(fixDefs).map(function(g){return fixDefs[g];});
-  // Débitos reais do mês (avulsos + importados); parcelas têm balde próprio.
-  var reais=lancsDoMes(curM,curY).filter(function(l){return l.tipo==='e'&&(l.sub==='av'||l.sub==='imp');});
-  var consumido={},fixE=0;
-  fixList.forEach(function(f){
-    var tol=Math.max(f.val*0.25,30),best=null,bestDiff=Infinity,bestCat=false;
-    reais.forEach(function(l){
-      if(consumido[l.id])return;
-      var diff=Math.abs(l.val-f.val);if(diff>tol)return;
-      var catM=(l.cat===f.cat);
-      if((catM&&!bestCat)||(catM===bestCat&&diff<bestDiff)){best=l;bestDiff=diff;bestCat=catM;}
-    });
-    if(best){consumido[best.id]=true;fixE+=best.val;}else fixE+=f.val;
-  });
-  var parcE=lancsDoMes(curM,curY).filter(function(l){return l.tipo==='e'&&l.sub==='pa';}).reduce(function(s,l){return s+l.val;},0);
-  var varE=reais.filter(function(l){return!consumido[l.id];}).reduce(function(s,l){return s+l.val;},0);
-  // Cartão: fatura(s) que vencem neste mês (sub='fat', já somente "eu" via syncFaturas).
-  var ccE=lancsDoMes(curM,curY).filter(function(l){return l.tipo==='e'&&l.sub==='fat';}).reduce(function(s,l){return s+l.val;},0);
-  var livre=rec-fixE-parcE-varE-ccE;
+  var cp=core.comprometimento(dbCiclo(),curM,curY);
+  var rec=cp.rec,fixE=cp.fixE,parcE=cp.parcE,varE=cp.varE,ccE=cp.ccE,livre=cp.livre;
   var h4;
   if(rec<=0){h4='<div class="empty">Sem receita cadastrada no mês atual.</div>';}
   else{
@@ -4560,7 +4341,31 @@ async function iniciarDados(){
   }catch(e){}
 }
 
-init();
+// As regras (core/*.js) são módulos ES compartilhados com as Edge Functions e os testes.
+// A tela só inicia depois que o core carrega. O import map acrescenta ?v=APP_VERSION a cada
+// arquivo do core — inclusive nos imports internos entre eles —, para o cache de 10 min das
+// Pages nunca misturar arquivos de versões diferentes. Novo arquivo em core/ → incluir aqui e no sw.js.
+var CORE_ARQS=['index','datas','ciclo','fixos','cartoes','parcelas','resumos'];
+var core=null;
+function carregarCore(){
+  var im={};
+  CORE_ARQS.forEach(function(a){var u=new URL('core/'+a+'.js',location.href).href;im[u]=u+'?v='+APP_VERSION;});
+  var s=document.createElement('script');s.type='importmap';s.textContent=JSON.stringify({imports:im});
+  document.head.appendChild(s);
+  return import('./core/index.js').then(function(m){core=m;});
+}
+// Falha de rede ao carregar o core (1ª visita, antes do cache do SW): recarrega a página uma vez
+// sozinho — o navegador não refaz um import que falhou sem recarregar.
+carregarCore().then(function(){
+  try{sessionStorage.removeItem('ff_core_retry');}catch(e){}
+  init();
+},function(e){
+  logError('carregarCore',e);
+  var tentou=false;try{tentou=sessionStorage.getItem('ff_core_retry')==='1';sessionStorage.setItem('ff_core_retry','1');}catch(x){tentou=true;}
+  if(!tentou){setTimeout(function(){location.reload();},800);return;}
+  document.getElementById('login-screen').style.display='flex';
+  toast('⚠ Não consegui carregar o app. Verifique a conexão e reabra.',8000);
+});
 
 if('serviceWorker' in navigator){
   // hadController: se a página já estava sob controle de um SW ao carregar, um controllerchange

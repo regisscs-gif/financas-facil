@@ -48,9 +48,14 @@ class _Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class _Server(socketserver.ThreadingTCPServer):
+    # O app carrega index.html + core/*.js em paralelo; a fila padrão (5) recusava conexões.
+    request_queue_size = 64
+
+
 def start_server():
     handler = functools.partial(_Quiet, directory=ROOT)
-    srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), handler)
+    srv = _Server(('127.0.0.1', 0), handler)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, 'http://127.0.0.1:%d' % srv.server_address[1]

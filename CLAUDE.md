@@ -13,6 +13,7 @@ Two users with separate Supabase accounts: **Régis** (Itaú + Nubank) and **Car
 ### Repository layout
 - **`index.html`** — the **production** app (single-file). As of **v101** it includes the promoted **Pluggy / Open Finance** integration (previously built in `lab.html`).
 - **`lab.html`** was retired in **v134** (REESTRUTURACAO.md, etapa 0) together with its table `financas_lab`. Risky changes are now protected by the E2E suite, the cloud `rev` + `financas_hist`, and the `core/` unit tests as they arrive.
+- **`core/`** — the rules ("cérebro", v135+, REESTRUTURACAO.md): pure ES modules with no DOM/`fetch`/globals, shared by the app, the future Edge Functions (Deno) and the Node unit tests. See *core/ — shared rules* below.
 - **`sw.js`** — service worker. Network-first for the shell, `skipWaiting`+`clients.claim` on update. The `index.html` `controllerchange` listener reloads **only if a controller already existed at page load** (`hadController` guard, v111) — reloading on the first `clients.claim` was what made the app blink/reload ~1-2s after every open.
 - **`.github/workflows/pages.yml`** — GitHub Actions workflow that deploys the repo root to GitHub Pages. Replaced the legacy Pages builder (see Versioning & Deploy).
 - **`supabase/functions/{connect-token,sync-transactions}/`** — Deno Edge Functions that hold the Pluggy secrets.
@@ -31,6 +32,8 @@ python3 tests/run.py --headed -x  # watch the browser, stop at first failure
 
 `tests/` (Python Playwright + openpyxl, both already installed) drives `index.html` in a mobile-viewport Chromium as a user would (taps, typing, file chooser) and checks both the screen and what was PATCHed to Supabase. Nothing real is touched: `harness.py` injects a fake Supabase session, serves the `financas` row from `fixtures.py` and captures saves, stubs the Edge Functions and the Pluggy Connect SDK, freezes the clock at 26/11/2026 12:00 (America/Sao_Paulo) and blocks the service worker. CDN libs are cached in `tests/.cache/` (gitignored; failure screenshots land there too). Any JS error on the page fails the test. Coverage follows this document: shell/nav/login/logout, save debounce + guard, z-index, escHtml, dashboard totals and `'fam'` exclusion, desktop layout, lançamentos (avulso/parcelado/edit/delete/fatura drill-down/conta chips), fixos (versioning, encerrar, ocorrência), parcelas, cartões (window, Eu/Família, parcelas, 2-card limit, delete, resumo família), extrato import (Itaú CSV/XLSX, Santander XLSX, dedup, soft-dup, fixo suppression + `subGid`, parcela absorption, cycle-keyed suppression), fatura import (CSV, XLSX, Santander PDF, Itaú 2-column PDF, conferência), Pluggy (connect, config, sync preview/merge/rules/ignored/watermark/buffer/remove), Revisar, Evolução, Config (custom cycle + business day + anchors, categories, cofrinhos, log, backup), migrations. **CI gate:** `pages.yml` runs the suite in a `test` job (`ubuntu-latest`, Playwright pinned to the same version as local — currently 1.65.2; bump both together) and `deploy` has `needs: test` — a red test blocks the deploy (failure screenshots are uploaded as the `test-failures` artifact; `gh run view <id>` to inspect). The `tests/` folder is excluded from the published site. **When adding a feature or fixing a bug, add/adjust a test in `tests/test_app.py`.** A failing test is a finding: fix the app (or, if the spec changed, the test) — never delete a test to get green.
 
+
+`tests/run.py` first runs the **`core/` unit tests** (`tests/core/*.test.js`, `node --test`, ~1s) twice — `TZ=America/Sao_Paulo` and `TZ=UTC` (the Edge Functions run in UTC) — then the E2E suite (`--core` runs only the unit tests; `-k` skips them). New/changed rule in `core/` ⇒ add a unit test there; mark tests that cover a numbered invariant with `inv N`.
 
 No dev server for production. Validate JS syntax before **every** commit:
 
@@ -81,6 +84,15 @@ supabase secrets set --env-file supabase/.env   # PLUGGY_CLIENT_ID / PLUGGY_CLIE
   CARTÕES · IMPORT CSV · IMPORT EXTRATO · IMPORT FATURA PDF · RENDER
   COFRINHOS · INIT
 ```
+
+### core/ — shared rules (v135)
+
+`core/{datas,ciclo,fixos,cartoes,parcelas,resumos}.js`, re-exported by `core/index.js` (`core/package.json` = `type: module` for Node). Rules: **no DOM, no `fetch`, no app globals**; cycle functions take `cfg` as the first argument, data functions take `db`; "today" is a parameter (`hojeEm(fuso)` for the server). Memo caches are pure (keyed by every input). `syncFaturas(db)` mutates the `db` it receives (and returns it).
+
+- **App wiring:** `index.html` keeps the **same global function names** as thin wrappers (`function getCicloStr(m,y){return core.getCicloStr(dbCiclo().cfg,m,y);}`), so call sites, inline handlers and tests are untouched. `dbCiclo()` returns `db`, or — while `cicloIniTmp` (preview anchors) is set — a shallow copy with `cfg = core.cfgComAncoras(db.cfg, cicloIniTmp)`; read wrappers that depend on the cycle use it, mutating ones pass the real `db`.
+- **Loading:** a classic-script `carregarCore()` injects an **import map** that maps every `core/<f>.js` to `core/<f>.js?v=APP_VERSION` (so even the modules' internal imports bust the 10-min Pages cache) and does `import('./core/index.js')` → `window.core`; **`init()` runs only after it resolves**. On a load failure the page reloads itself once (`ff_core_retry` in sessionStorage), then shows a toast. **Adding a file to `core/` ⇒ add it to `CORE_ARQS` (index.html) and `CORE` (sw.js)** — an E2E test checks both lists against the folder and that every file loads with `?v=`.
+- `sw.js` precaches `core/*.js?v=<ver>` and, offline, serves a cached copy of a core file ignoring the query.
+- Still in `index.html` (etapa 2 moves them): import/sync (`buildSyncCandidates`, dedup, `autoVincularSync`, `regraKey`, merge), categories (`reescreverCat`), migrations, and every UI-only function.
 
 ### Backend: Supabase
 

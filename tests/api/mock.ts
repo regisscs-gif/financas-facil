@@ -13,6 +13,8 @@ export class Nuvem {
   pluggy = { accounts: {} as Record<string, any[]>, transactions: {} as Record<string, any[]>, items: {} as Record<string, any> };
   chamadas: string[] = [];
   apiClientes: Linha[] = [];
+  sugestoes: Linha[] = [];
+  idem: Linha[] = [];
 
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const req = input instanceof Request ? input : new Request(String(input), init);
@@ -75,6 +77,7 @@ export class Nuvem {
         let rows = this.pendentes.filter((p) => p.user_id === u);
         if (q.get("select")?.includes("pl_id,conta,transacao")) rows = rows.map((p) => p); // mesmo formato
         if (q.get("resolvido_em") === "is.null") rows = rows.filter((p) => !p.resolvido_em);
+        if (q.get("pl_id")) rows = rows.filter((p) => p.pl_id === eq("pl_id"));
         return j(rows);
       }
       if (metodo === "PATCH") {
@@ -91,6 +94,34 @@ export class Nuvem {
       c.usos = (c.usos || 0) + 1;
       c.ultimo_uso = new Date().toISOString();
       return j([{ cliente_id: c.id, user_id: c.user_id, nome: c.nome, escopos: c.escopos, usos_no_minuto: c.usos }]);
+    }
+    if (tabela === "sugestoes") {
+      if (metodo === "POST") {
+        const r = { id: "s" + (this.sugestoes.length + 1), status: "aberta", criado_em: new Date().toISOString(), resolvido_em: null, ...JSON.parse(corpo) };
+        this.sugestoes.push(r);
+        return j([r], 201);
+      }
+      if (metodo === "GET") {
+        let rows = this.sugestoes.filter((r) => r.user_id === eq("user_id") && r.cliente_id === eq("cliente_id"));
+        if (q.get("status")) rows = rows.filter((r) => r.status === eq("status"));
+        return j(rows.slice().reverse());
+      }
+    }
+    if (tabela === "api_idempotencia") {
+      if (metodo === "GET") {
+        const desde = (q.get("criado_em") || "").replace(/^gt\./, "");
+        return j(this.idem.filter((r) => r.cliente_id === eq("cliente_id") && r.chave === decodeURIComponent(eq("chave")) && r.criado_em > desde));
+      }
+      if (metodo === "DELETE") {
+        const lim = (q.get("criado_em") || "").replace(/^lt\./, "");
+        this.idem = this.idem.filter((r) => !(r.cliente_id === eq("cliente_id") && r.criado_em < lim));
+        return new Response(null, { status: 204 });
+      }
+      if (metodo === "POST") {
+        const r = JSON.parse(corpo);
+        this.idem = this.idem.filter((x) => !(x.cliente_id === r.cliente_id && x.chave === r.chave)).concat([r]);
+        return new Response(null, { status: 201 });
+      }
     }
     if (tabela === "banco_estado") {
       if (metodo === "POST") {

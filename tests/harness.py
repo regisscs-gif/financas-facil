@@ -77,6 +77,7 @@ class Backend:
         self.pendentes = {}        # tabela pendentes: pl_id → linha
         self.falhar_pendentes = False
         self.api_clientes = []     # tabela api_clientes (chaves da API)
+        self.sugestoes = []        # tabela sugestoes (propostas de clientes da API)
 
     def ultimo_salvo(self):
         return self.patches[-1] if self.patches else None
@@ -157,6 +158,15 @@ def install_routes(ctx, be):
                 for i in ids:
                     if i in be.pendentes:
                         be.pendentes[i].update(body)
+                return route.fulfill(status=204, body='')
+        if '/rest/v1/sugestoes' in url:
+            if req.method == 'GET':
+                return route.fulfill(status=200, json=[x for x in be.sugestoes if not ('status=eq.aberta' in url and x['status'] != 'aberta')])
+            if req.method == 'PATCH':
+                sid = re.search(r'[?&]id=eq\.([^&]+)', url).group(1)
+                for x in be.sugestoes:
+                    if x['id'] == sid:
+                        x.update(json.loads(req.post_data or '{}'))
                 return route.fulfill(status=204, body='')
         if '/rest/v1/api_clientes' in url:
             if req.method == 'GET':

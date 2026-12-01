@@ -6,7 +6,7 @@
 
 import {syncFaturas} from './cartoes.js';
 import {catsDoTipo,contarCatUso,reescreverCat} from './categorias.js';
-import {aplicarTriagem} from './importacao.js';
+import {aplicarTriagem,fixoSup,syncFxKey,donoFixo,idsDoCandidato} from './importacao.js';
 
 function erro(codigo,mensagem){return{ok:false,erro:codigo,mensagem:mensagem};}
 function tipoValido(t){return t==='r'||t==='e';}
@@ -70,4 +70,65 @@ export function importarTriagem(db,a){
   if(!cands.length)return erro('vazio','Nada para processar.');
   var r=aplicarTriagem(db,cands,a.fixosSup||[],a.ancoras||[],a.hoje);
   return Object.assign({ok:true,log:['pluggy_merge',{lancs:r.lancs,cc:r.cc,fixosSup:r.fixosSup,ignorados:r.ignorados,ancoras:r.ancoras.length,regras:r.regras}]},r);
+}
+
+// Registro de autoria de quem alterou fora da tela (Smith pela API, scripts): o app mostra no
+// Log de atividade e num aviso na 1ª abertura depois. Guarda as 50 últimas.
+export function registrarAutoria(db,autor,desc,ts){
+  db.ajustesExternos=(db.ajustesExternos||[]).slice(-49).concat([{ts:ts,desc:desc,autor:autor}]);
+}
+
+// Resolve UM item da lista "a classificar" (POST /v1/pendentes/{id}/resolver). Mesma regra da
+// triagem do app (aplicarTriagem com só este candidato): importa (conta/cartão, parcelamento
+// replicado), baixa o fixo no ciclo certo, aprende regras, ou memoriza como ignorado.
+//   a = {cands, fixosSup, id, acao:'importar'|'ignorar', cat?, titular?:'eu'|'fam',
+//        fixo?: {gid,mk}|null, lembrar?, hoje, agora, autor}
+// cands/fixosSup = os mesmos da leitura (todas as linhas abertas, sem âncoras provisórias).
+// fixo omitido = mantém o vínculo automático (regra/valor exato), como "Importar" na tela;
+// null = sem fixo. Não mexe na marca d'água (ela avança quando o item entra na lista).
+export function resolverPendente(db,a){
+  var c=(a.cands||[]).find(function(x){return x.plId===a.id||(x.plIds||[]).indexOf(a.id)>=0;});
+  if(!c)return erro('nao_encontrado','Item '+a.id+' não está na lista a classificar');
+  if(a.acao!=='importar'&&a.acao!=='ignorar')return erro('parametro_invalido','acao deve ser "importar" ou "ignorar"');
+  var fixosSup=a.fixosSup||[];
+  if(a.acao==='ignorar'){c.checked=false;}
+  else{
+    c.checked=true;
+    var tipoCat=c.target==='cc'?'e':c.tipo;
+    if(a.cat!=null){
+      if(catsDoTipo(db,tipoCat).indexOf(a.cat)<0)return erro('categoria_invalida','Categoria "'+a.cat+'" não existe para '+(tipoCat==='r'?'receita':'despesa'));
+      c.cat=a.cat;
+    }
+    if(a.titular!=null){
+      if(c.target!=='cc')return erro('parametro_invalido','titular só vale para compra de cartão');
+      if(a.titular!=='eu'&&a.titular!=='fam')return erro('parametro_invalido','titular deve ser "eu" ou "familia"');
+      c.titular=a.titular;
+    }
+    if(a.fixo===null){c.fx=null;c.fxSrc=null;}
+    else if(a.fixo!==undefined){
+      if(c.target!=='lancs')return erro('parametro_invalido','fixo só vale para lançamento de conta');
+      var k=syncFxKey(a.fixo.gid,a.fixo.mk),f=fixoSup(fixosSup,k);
+      if((db.ocorrs||[]).some(function(o){return o.gid===+a.fixo.gid&&o.mk===a.fixo.mk&&o.deleted;}))return erro('fixo_ja_pago','Esse fixo já está baixado no ciclo '+a.fixo.mk);
+      if(!f||f.tipo!==c.tipo||f.mk!==c._mk)return erro('fixo_invalido','Fixo '+a.fixo.gid+' não está disponível no ciclo '+c._mk+' para este lançamento');
+      var dono=donoFixo(a.cands,k,a.cands.indexOf(c));
+      if(dono)return erro('fixo_ocupado','Esse fixo já está sugerido para outro item ('+dono.plId+')');
+      c.fx=k;c.fxSrc='manual';
+    }
+    if(c.fx&&a.cat==null){var fv=fixoSup(fixosSup,c.fx);if(fv)c.cat=fv.cat;}
+    c.lembrar=a.lembrar!==false;
+  }
+  var nidAntes=db.nid,marca=db.pluggyLastSync;
+  var r=aplicarTriagem(db,[c],fixosSup,[],a.hoje);
+  if(marca===undefined)delete db.pluggyLastSync;else db.pluggyLastSync=marca;
+  var autor=a.autor||'api';
+  // (as linhas sub='fat' também ganham id novo — o syncFaturas as recria — e não são deste item)
+  var novos=db.lancs.filter(function(l){return l.id>=nidAntes&&l.sub!=='fat';}).concat((db.ccLancs||[]).filter(function(l){return l.id>=nidAntes;}));
+  novos.forEach(function(l){l.autor=autor;});
+  var fx=c.fx?fixoSup(fixosSup,c.fx):null;
+  var desc=(a.acao==='importar'?'importou':'ignorou')+' "'+c.desc+'" ('+(Math.round(c.val*100)/100).toFixed(2).replace('.',',')+')'+(fx?' → fixo '+fx.desc:'');
+  registrarAutoria(db,autor,desc,a.agora);
+  return{ok:true,ids:idsDoCandidato(c),resolucao:a.acao==='importar'?'importado':'ignorado',
+    criados:novos.map(function(l){return{origem:db.lancs.indexOf(l)>=0?'conta':'cartao',id:l.id};}),
+    fixo:fx?{gid:fx.gid,mk:fx.mk,descricao:fx.desc}:null,categoria:a.acao==='importar'?c.cat:null,
+    log:['pluggy_resolver',{id:a.id,acao:a.acao,autor:autor,criados:novos.length}]};
 }

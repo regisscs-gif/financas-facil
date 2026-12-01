@@ -209,6 +209,7 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
   <div class="page on" id="pg-dash">
     <div id="dash-col1">
       <div id="pend-banner" class="card" style="display:none;align-items:center;gap:10px;cursor:pointer;font-size:13px;border:1px solid #3a3f7a" onclick="abrirPendentes()"></div>
+      <div id="sug-banner" class="card" style="display:none;align-items:center;gap:10px;cursor:pointer;font-size:13px;border:1px solid #3a3f7a" onclick="abrirSugestoes()"></div>
       <div class="card">
         <div style="font-size:11px;color:#7b80a0;margin-bottom:3px">Saldo do Mês</div>
         <div style="font-size:26px;font-weight:800" id="d-sal">R$ 0,00</div>
@@ -343,10 +344,12 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
     </div>
     <div class="card">
       <div style="font-size:15px;font-weight:700;margin-bottom:4px">🔑 Chaves da API</div>
-      <div style="font-size:11px;color:#7b80a0;margin-bottom:10px">Para programas seus (ex.: um assistente) consultarem seus dados. Cada chave só lê esta conta, não altera nada. Revogue a que não usar mais.</div>
+      <div style="font-size:11px;color:#7b80a0;margin-bottom:10px">Para programas seus (ex.: um assistente) consultarem seus dados. Cada chave só acessa esta conta e, por padrão, só lê. Revogue a que não usar mais.</div>
       <div id="api-chaves"></div>
       <input id="api-nome" maxlength="40" placeholder="Nome do cliente (ex.: smith)" style="margin-top:6px">
-      <button class="sbtn" style="margin-top:8px" onclick="criarChaveApi()">＋ Criar chave (só leitura)</button>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:8px"><input id="api-esc-classificar" type="checkbox" style="width:18px;height:18px;flex:none"> Pode classificar a lista "a classificar" (importar/ignorar)</label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:6px"><input id="api-esc-sugerir" type="checkbox" style="width:18px;height:18px;flex:none"> Pode enviar sugestões (você aceita ou recusa)</label>
+      <button class="sbtn" style="margin-top:8px" onclick="criarChaveApi()">＋ Criar chave</button>
     </div>
   </div>
 
@@ -614,6 +617,15 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
 <div class="ov" id="ov-sync-item"><div class="mod" id="sync-item-content"></div></div>
 <div class="ov" id="ov-sync-fixos"><div class="mod" id="sync-fixos-content"></div></div>
 
+<div class="ov" id="ov-sugestoes">
+  <div class="mod" style="max-width:520px">
+    <h3>🤖 Sugestões</h3>
+    <div style="font-size:12px;color:#7b80a0;margin-bottom:8px">Propostas de programas conectados pela API. Nada muda até você aceitar.</div>
+    <div id="sugestoes-content" style="max-height:60vh;overflow-y:auto"></div>
+    <button class="cbtn" onclick="fechar('ov-sugestoes')">Fechar</button>
+  </div>
+</div>
+
 <div class="ov" id="ov-api-token">
   <div class="mod" style="max-width:520px">
     <h3>🔑 Chave criada</h3>
@@ -650,7 +662,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v139';
+var APP_VERSION = 'v140';
 
 var currentUser = null;
 var accessToken = null;
@@ -783,17 +795,18 @@ async function carregarDados(){
   return false;
 }
 
-// Correções feitas fora do app (tools/dados.py) deixam {ts,desc} em db.ajustesExternos:
-// na 1ª carga depois delas, entram no Log de atividade deste aparelho e mostram um aviso.
+// Alterações feitas fora do app deixam {ts,desc,autor?} em db.ajustesExternos — tools/dados.py
+// (sem autor) e clientes da API (autor = nome da chave, ex.: smith): na 1ª carga depois delas,
+// entram no Log de atividade deste aparelho e mostram um aviso.
 function registrarAjustesExternos(){
   try{
     var visto = localStorage.getItem('ff_ajuste_visto') || '';
     var novos = (db.ajustesExternos||[]).filter(function(a){ return a && a.ts > visto; });
     if(!novos.length) return;
-    novos.forEach(function(a){ log('ajuste_externo', {em: a.ts, desc: a.desc}); });
+    novos.forEach(function(a){ log('ajuste_externo', a.autor?{em: a.ts, desc: a.desc, autor: a.autor}:{em: a.ts, desc: a.desc}); });
     localStorage.setItem('ff_ajuste_visto', novos[novos.length-1].ts);
-    var ult = novos[novos.length-1].desc;
-    setTimeout(function(){ toast('🛠 Dados corrigidos fora do app: '+ult+(novos.length>1?' (+'+(novos.length-1)+')':''),6000); },3400);
+    var u = novos[novos.length-1], mais = novos.length>1?' (+'+(novos.length-1)+')':'';
+    setTimeout(function(){ toast((u.autor?'🤖 Feito por '+u.autor+': ':'🛠 Dados corrigidos fora do app: ')+u.desc+mais,6000); },3400);
   }catch(e){}
 }
 
@@ -854,6 +867,7 @@ async function verificarNuvem(){
     var hdrs = await authHeaders();
     var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=rev',{ headers:hdrs });
     atualizarPendentesBadge();
+    atualizarSugestoesBadge();
     if(!res.data || !res.data.length || res.data[0].rev === dbRev || salvando || saveTimer) return;
     var revAnt = dbRev;
     if(await carregarDados()){
@@ -2160,14 +2174,16 @@ async function renderChavesApi(){
 async function criarChaveApi(){
   var nome=(document.getElementById('api-nome').value||'').trim();
   if(!nome){toast('Dê um nome à chave (ex.: smith).');return;}
+  var escopos=['ler'].concat(['classificar','sugerir'].filter(function(e){return document.getElementById('api-esc-'+e).checked;}));
   var b=new Uint8Array(32);crypto.getRandomValues(b);
   var token='ff_'+Array.from(b).map(function(x){return x.toString(16).padStart(2,'0');}).join('');
   try{
     var hdrs=await authHeaders();hdrs['Prefer']='return=minimal';
-    await axios.post(API_URL,{user_id:currentUser.id,nome:nome.slice(0,40),token_hash:await sha256Hex(token),escopos:['ler']},{headers:hdrs});
+    await axios.post(API_URL,{user_id:currentUser.id,nome:nome.slice(0,40),token_hash:await sha256Hex(token),escopos:escopos},{headers:hdrs});
   }catch(e){logError('criarChaveApi',e);toast('⚠ Não consegui criar a chave.');return;}
-  log('api_chave_criada',{nome:nome});
+  log('api_chave_criada',{nome:nome,escopos:escopos});
   document.getElementById('api-nome').value='';
+  ['classificar','sugerir'].forEach(function(e){document.getElementById('api-esc-'+e).checked=false;});
   apiTokenNovo=token;
   document.getElementById('api-token-txt').textContent=token;
   document.getElementById('ov-api-token').classList.add('on');
@@ -2186,6 +2202,90 @@ function revogarChaveApi(id){
     }catch(e){logError('revogarChaveApi',e);toast('⚠ Não consegui revogar a chave.');}
     renderChavesApi();
   });
+}
+
+// ── SUGESTÕES (clientes da API, escopo 'sugerir') ──
+// A API só insere em `sugestoes`; aqui o dono aceita (aplica o mesmo comando do core/ que a tela
+// usaria, salva e só então marca 'aceita') ou recusa. Ids públicos: c<n> conta, k<n> cartão.
+var SUG_URL=SUPA_URL+'/rest/v1/sugestoes',sugestoesAbertas=[];
+async function carregarSugestoes(){
+  var hdrs=await authHeaders();
+  var res=await axios.get(SUG_URL+'?user_id=eq.'+currentUser.id+'&status=eq.aberta&select=id,autor,tipo,alvo,dados,motivo,criado_em&order=criado_em',{headers:hdrs});
+  return res.data||[];
+}
+async function atualizarSugestoesBadge(){
+  if(!currentUser||!dadosCarregados)return;
+  try{sugestoesAbertas=await carregarSugestoes();}catch(e){logError('carregarSugestoes',e);return;}
+  var n=sugestoesAbertas.length,el=document.getElementById('sug-banner');
+  if(el){
+    var autores=sugestoesAbertas.map(function(x){return x.autor;}).filter(function(a,i,arr){return arr.indexOf(a)===i;}).join(', ');
+    el.style.display=n?'flex':'none';
+    el.innerHTML='<span style="font-size:18px">🤖</span><span style="flex:1"><b>'+n+' sugest'+(n!==1?'ões':'ão')+'</b> de '+escHtml(autores)+'</span><span style="color:#818cf8">Ver ›</span>';
+  }
+  if(document.getElementById('ov-sugestoes').classList.contains('on'))renderSugestoes();
+}
+function sugAlvoLocal(pub){
+  var m=String(pub||'').match(/^([ck])(\d+)$/);if(!m)return null;
+  var origem=m[1]==='c'?'lanc':'cc',arr=origem==='lanc'?db.lancs:(db.ccLancs||[]);
+  var l=arr.find(function(x){return x.id===+m[2];});
+  return l?{origem:origem,id:l.id,l:l}:null;
+}
+function sugTextoHTML(s){
+  var d=s.dados||{};
+  if(s.tipo==='recategorizar'){
+    var a=sugAlvoLocal(s.alvo&&s.alvo.lancamento);
+    if(!a)return '<span style="color:#f87171">O lançamento não existe mais.</span>';
+    var p=a.l.data.split('-');
+    return 'Recategorizar <b>'+escHtml(a.l.desc)+'</b> ('+fmt(a.l.val)+', '+p[2]+'/'+p[1]+(a.origem==='cc'?', cartão':'')+'): '
+      +emo(a.l.cat)+' '+escHtml(a.l.cat)+' → '+emo(d.categoria)+' <b>'+escHtml(d.categoria)+'</b>';
+  }
+  if(s.tipo==='nova_categoria')return 'Criar a categoria de '+(d.tipo==='receita'?'receita':'despesa')+' <b>'+escHtml(d.nome)+'</b>';
+  var extra=d&&Object.keys(d).length?'<div style="font-size:11px;color:#7b80a0;word-break:break-word">'+escHtml(JSON.stringify(d))+'</div>':'';
+  return 'Recado'+extra;
+}
+function renderSugestoes(){
+  var el=document.getElementById('sugestoes-content');
+  if(!sugestoesAbertas.length){el.innerHTML='<div class="empty">Nenhuma sugestão aberta.</div>';return;}
+  el.innerHTML=sugestoesAbertas.map(function(s){
+    var dt=new Date(s.criado_em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    return '<div class="card" style="padding:10px;margin-bottom:8px" data-sug="'+escHtml(s.id)+'">'
+      +'<div style="font-size:11px;color:#7b80a0;margin-bottom:4px">🤖 '+escHtml(s.autor)+' · '+dt+'</div>'
+      +'<div style="font-size:13px">'+sugTextoHTML(s)+'</div>'
+      +'<div style="font-size:12px;color:#a5b4fc;font-style:italic;margin-top:4px">“'+escHtml(s.motivo)+'”</div>'
+      +'<div style="display:flex;gap:8px;margin-top:8px">'
+      +'<button class="sbtn" style="margin:0;flex:1" onclick="aceitarSugestao(\''+escHtml(s.id)+'\')">'+(s.tipo==='outro'?'Ok, visto':'Aceitar')+'</button>'
+      +'<button class="cbtn" style="margin:0;flex:1" onclick="recusarSugestao(\''+escHtml(s.id)+'\')">Recusar</button></div></div>';
+  }).join('');
+}
+function abrirSugestoes(){renderSugestoes();document.getElementById('ov-sugestoes').classList.add('on');}
+async function marcarSugestao(id,status){
+  try{
+    var hdrs=await authHeaders();
+    await axios.patch(SUG_URL+'?user_id=eq.'+currentUser.id+'&id=eq.'+encodeURIComponent(id),{status:status,resolvido_em:new Date().toISOString()},{headers:hdrs});
+    return true;
+  }catch(e){logError('marcarSugestao',e);toast('⚠ Não consegui atualizar a sugestão.');return false;}
+}
+async function aceitarSugestao(id){
+  var s=sugestoesAbertas.find(function(x){return x.id===id;});if(!s)return;
+  var d=s.dados||{},r;
+  if(s.tipo==='recategorizar'){
+    var a=sugAlvoLocal(s.alvo&&s.alvo.lancamento);
+    r=a?core.recategorizar(db,{origem:a.origem,id:a.id,cat:d.categoria}):{ok:false,mensagem:'O lançamento não existe mais'};
+  }else if(s.tipo==='nova_categoria')r=core.adicionarCategoria(db,{tipo:d.tipo==='receita'?'r':'e',cat:d.nome});
+  else r={ok:true};
+  if(!r.ok){toast('⚠ '+r.mensagem+' — recuse esta sugestão.');return;}
+  if(r.log){
+    log(r.log[0],Object.assign({sugestao:id,autor:s.autor},r.log[1]));
+    render();
+    if(!(await salvarAgora())){toast('⚠ Não consegui salvar. Tente de novo.');return;}
+  }
+  if(await marcarSugestao(id,'aceita')){log('sugestao_aceita',{id:id,autor:s.autor,tipo:s.tipo});toast('✓ Sugestão '+(s.tipo==='outro'?'marcada como vista':'aplicada')+'.');}
+  atualizarSugestoesBadge();
+}
+async function recusarSugestao(id){
+  var s=sugestoesAbertas.find(function(x){return x.id===id;});if(!s)return;
+  if(await marcarSugestao(id,'recusada')){log('sugestao_recusada',{id:id,autor:s.autor,tipo:s.tipo});toast('Sugestão recusada.');}
+  atualizarSugestoesBadge();
 }
 
 // Aviso no dashboard: quantas transações esperam classificação.
@@ -3106,6 +3206,8 @@ function parsearFaturaItau(lines,existingKeys){
 }
 
 // ── RENDER ───────────────────────────────────────────────
+// "🤖 smith" em registros criados por um cliente da API.
+function autorTag(l){return l.autor?' · 🤖 '+escHtml(l.autor):'';}
 function itemLancHTML(l){
   var isR=l.tipo==='r';var p=l.data.split('-');
   if(l.sub==='fat'){
@@ -3120,7 +3222,7 @@ function itemLancHTML(l){
   var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>'+(l.pago?'<span class="tag" style="background:rgba(52,211,153,.15);color:#34d399;font-size:9px" title="Parcela paga (pagamento real reconciliado)">✓ pago</span>':''):l.sub==='imp'?'<span class="tag" style="background:rgba(52,211,153,.15);color:#34d399;font-size:9px">EXT</span>':'';
   var contaTag=l.contaId?(' · 🏦 '+escHtml(contaNome(l.contaId))):'';
   return '<div class="it"><div class="ico" style="background:'+(isR?'rgba(52,211,153,.15)':'rgba(248,113,113,.15)')+'">'+emo(l.cat)+'</div>'
-    +'<div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+' · '+p[2]+'/'+p[1]+contaTag+'</div></div>'
+    +'<div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+' · '+p[2]+'/'+p[1]+contaTag+autorTag(l)+'</div></div>'
     +'<div class="ival" style="color:'+(isR?'#34d399':'#f87171')+'">'+(isR?'+':'-')+fmt(l.val)+'</div>'
     +'<button class="ebtn" onclick="abrirEditarLanc('+l.id+')">✏️</button></div>';
 }
@@ -3305,6 +3407,7 @@ function renderRevisar(){
       var orig=r.origem==='cc'
         ? '💳 '+escHtml(cartaoNome(l.ccId))+(l.titular==='fam'?' <span class="tag" style="background:rgba(250,204,21,.15);color:#facc15;font-size:9px">Família</span>':'')
         : (l.contaId?'🏦 '+escHtml(contaNome(l.contaId)):'🏦 Sem conta');
+      orig+=autorTag(l);
       var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>':'';
       var sel='<select onchange="recatRow(\''+r.origem+'\','+l.id+',this.value)" style="flex-shrink:0;max-width:130px;font-size:10px;background:#1a1d27;border:1px solid #3a3f5c;border-radius:6px;color:#e8eaf6;padding:3px 5px">'+revCatOpts(r.tipo,l.cat)+'</select>';
       return '<div class="it"><div class="ico" style="background:'+(isR?'rgba(52,211,153,.15)':'rgba(248,113,113,.15)')+'">'+emo(l.cat)+'</div>'
@@ -3657,8 +3760,8 @@ function renderFatura(ccId){
   var h='<div class="fat-header"><div style="font-size:11px;color:#7b80a0">Período: '+per+' · Vence dia '+(cc.vence===31?'último':cc.vence)+'</div>'
     +'<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><div><div style="font-size:11px;color:#7b80a0">Seus gastos</div><div style="font-size:20px;font-weight:800;color:#f87171">'+fmt(totMeu)+'</div></div>'
     +(totFam>0?'<div style="text-align:right"><div style="font-size:11px;color:#fbbf24">A reembolsar</div><div style="font-size:16px;font-weight:700;color:#fbbf24">'+fmt(totFam)+'</div></div>':'')+'</div></div>';
-  if(meus.length){h+='<div class="card"><div class="sec">👤 Meus gastos</div>';meus.forEach(function(l){var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>':'';var lp=l.data.split('-');h+='<div class="it"><div class="ico" style="background:rgba(248,113,113,.15)">'+emo(l.cat)+'</div><div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+' · '+lp[2]+' '+MABR[+lp[1]-1]+'</div></div><div class="ival r">-'+fmt(l.val)+'</div><button class="ebtn" onclick="abrirEditarGastoCC('+l.id+')">✏️</button></div>';});h+='</div>';}
-  if(fam.length){h+='<div class="card"><div class="sec" style="color:#fbbf24;display:flex;justify-content:space-between;align-items:center"><span>👥 Familiar (a reembolsar)</span><button onclick="abrirResumoFamilia('+ccId+')" style="font-size:10px;padding:3px 8px;background:rgba(251,191,36,.2);color:#fbbf24;border:1px solid rgba(251,191,36,.35);border-radius:6px;cursor:pointer;font-weight:600">📤 Resumo</button></div>';fam.forEach(function(l){var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>':'';var lp=l.data.split('-');h+='<div class="it"><div class="ico" style="background:rgba(251,191,36,.15)">'+emo(l.cat)+'</div><div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+' · '+lp[2]+' '+MABR[+lp[1]-1]+'</div></div><div class="ival" style="color:#fbbf24">-'+fmt(l.val)+'</div><button class="ebtn" onclick="abrirEditarGastoCC('+l.id+')">✏️</button></div>';});h+='</div>';}
+  if(meus.length){h+='<div class="card"><div class="sec">👤 Meus gastos</div>';meus.forEach(function(l){var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>':'';var lp=l.data.split('-');h+='<div class="it"><div class="ico" style="background:rgba(248,113,113,.15)">'+emo(l.cat)+'</div><div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+autorTag(l)+' · '+lp[2]+' '+MABR[+lp[1]-1]+'</div></div><div class="ival r">-'+fmt(l.val)+'</div><button class="ebtn" onclick="abrirEditarGastoCC('+l.id+')">✏️</button></div>';});h+='</div>';}
+  if(fam.length){h+='<div class="card"><div class="sec" style="color:#fbbf24;display:flex;justify-content:space-between;align-items:center"><span>👥 Familiar (a reembolsar)</span><button onclick="abrirResumoFamilia('+ccId+')" style="font-size:10px;padding:3px 8px;background:rgba(251,191,36,.2);color:#fbbf24;border:1px solid rgba(251,191,36,.35);border-radius:6px;cursor:pointer;font-weight:600">📤 Resumo</button></div>';fam.forEach(function(l){var tag=l.sub==='pa'?'<span class="tag tprc">'+l.pn+'/'+l.pt+'</span>':'';var lp=l.data.split('-');h+='<div class="it"><div class="ico" style="background:rgba(251,191,36,.15)">'+emo(l.cat)+'</div><div class="iinfo"><div class="iname">'+escHtml(l.desc)+tag+'</div><div class="isub">'+escHtml(l.cat)+autorTag(l)+' · '+lp[2]+' '+MABR[+lp[1]-1]+'</div></div><div class="ival" style="color:#fbbf24">-'+fmt(l.val)+'</div><button class="ebtn" onclick="abrirEditarGastoCC('+l.id+')">✏️</button></div>';});h+='</div>';}
   if(!gastos.length)h+='<div class="empty">Nenhum gasto nesta fatura.<br>Toque + para adicionar.</div>';
   document.getElementById('cc-fatura-content').innerHTML=h;
 }
@@ -3938,6 +4041,7 @@ async function init(){
     salvar();
     render();
     atualizarPendentesBadge();
+    atualizarSugestoesBadge();
     if(_rp&&_rp.criados)setTimeout(function(){toast('✓ Reprocessamento: '+_rp.criados+' parcela'+(_rp.criados!==1?'s':'')+' futura'+(_rp.criados!==1?'s':'')+' criada'+(_rp.criados!==1?'s':'')+'.');},900);
     if(_rc&&(_rc.reconc||_rc.recriadas))setTimeout(function(){toast('✓ Parcelas reconciliadas: '+(_rc.reconc+_rc.recriadas)+' pagamento'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+' vinculado'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+'.');},1400);
     if(_dd&&_dd.removidos)setTimeout(function(){toast('✓ '+_dd.removidos+' lançamento'+(_dd.removidos!==1?'s':'')+' de cartão duplicado'+(_dd.removidos!==1?'s':'')+' removido'+(_dd.removidos!==1?'s':'')+'.');},1900);

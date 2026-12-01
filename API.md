@@ -1,4 +1,4 @@
-# API do FinançasFácil — v1 (leitura)
+# API do FinançasFácil — v1
 
 Contrato do "balcão" por onde programas externos (ex.: o assistente Smith) consultam os dados de **uma** conta.
 Implementação: Edge Function `supabase/functions/api/` (`index.ts` = autenticação e rotas, `v1.ts` = formato
@@ -16,8 +16,9 @@ Header: Authorization: Bearer <chave>
   servidor guarda só o SHA-256. Formato `ff_` + 64 caracteres hexadecimais.
 - Cada chave pertence a uma conta e só enxerga essa conta (não existe parâmetro "de qual usuário").
 - Revogar (no mesmo cartão) corta o acesso no pedido seguinte. O cartão mostra o último uso.
-- Escopos: `ler` (todas as rotas abaixo). `sugerir` e `classificar` chegam na etapa 6; `escrever` não é dado a
-  clientes automáticos.
+- Escopos (marcados na criação da chave): `ler` (todas as rotas de leitura, sempre), `classificar` (resolver a
+  lista "a classificar") e `sugerir` (propor mudanças que o dono aceita ou recusa no app). `escrever` não existe
+  ainda e não é dado a clientes automáticos.
 - Limite: **60 pedidos por minuto por chave** → acima disso `429` com `Retry-After: 60`.
 - Leituras nunca alteram dados. O servidor aplica as migrações e recalcula as faturas em memória antes de responder,
   então a API vê os mesmos números que o app.
@@ -43,9 +44,11 @@ Sempre JSON `{"erro": "<codigo>", "mensagem": "<texto para humanos>"}`:
 |---|---|---|
 | 401 | `nao_autorizado` | sem chave, chave inválida ou revogada |
 | 403 | `escopo_insuficiente` | a chave não tem o escopo da rota |
-| 404 | `rota_inexistente` / `nao_encontrado` / `sem_dados` | rota, cartão ou conta inexistente |
-| 405 | `metodo_nao_permitido` | método diferente de GET numa rota de leitura |
-| 422 | `parametro_invalido` | ciclo, data, `limite`, `cursor`, `tipo`, `origem` ou `status` fora do formato |
+| 404 | `rota_inexistente` / `nao_encontrado` / `sem_dados` | rota, cartão, item ou conta inexistente |
+| 405 | `metodo_nao_permitido` | método não aceito na rota |
+| 409 | `conflito` | os dados mudaram durante a gravação (app ou outra chamada) — **repita o pedido** (mesma Idempotency-Key) |
+| 409 | `ja_resolvido` | o item da lista já foi resolvido (no app ou por outra chamada) — não repita |
+| 422 | `parametro_invalido`, `json_invalido`, `categoria_invalida`, `fixo_invalido`, `fixo_ocupado`, `fixo_ja_pago`, `alvo_invalido`, `sem_mudanca`, `limite_sugestoes`, `idempotency_key_obrigatoria`, `idempotency_key_reutilizada` | pedido inválido para os dados atuais — corrigir antes de reenviar |
 | 429 | `limite_excedido` | mais de 60 pedidos no minuto |
 | 500 | `erro_interno` | falha do servidor (detalhe só no log) |
 
@@ -102,7 +105,7 @@ Transações do banco esperando classificação, com a sugestão do app:
 `{total, itens:[{id, data, descricao, valor, tipo, origem, conta, cartao, parcelas, sugestao}], ancoras}`.
 `sugestao` = `{importar, categoria, titular, fixo:{gid,mk,descricao}|null, possivelDuplicata, confianca:"alta"|"media"|"baixa", motivo}`.
 `ancoras` = sugestões de início de ciclo (salário caiu em outro dia): `{ciclo, inicio, regra, descricao, valor}`.
-Classificar pela API é a etapa 6 (`POST /v1/pendentes/{id}/resolver`); por enquanto só o app resolve.
+Para resolver, use `POST /v1/pendentes/{id}/resolver` (abaixo) com o `id` do item.
 
 ### `GET /v1/categorias`
 `{receita:[{nome,emoji}], despesa:[{nome,emoji}]}`.
@@ -114,9 +117,60 @@ Classificar pela API é a etapa 6 (`POST /v1/pendentes/{id}/resolver`); por enqu
 Gastos de cartão da família (a reembolsar) no período (padrão: ciclo atual):
 `{de, ate, total, quantidade, porCartao:[{cartao,total}]}`.
 
-## Exemplo
+## Gravações
+
+Toda gravação (`POST`) **exige** o header `Idempotency-Key` (1–200 caracteres; use um UUID novo por operação e o
+**mesmo** ao reenviar). A resposta fica guardada por 24 h: um reenvio idêntico recebe a mesma resposta, com o header
+`Idempotent-Replay: true`, sem gravar de novo. A mesma chave com outro corpo dá `422 idempotency_key_reutilizada`.
+Respostas `409 conflito` e `5xx` não são guardadas — reenvie com a mesma chave.
+
+Tudo o que um cliente faz fica registrado com o nome da chave: o app mostra um aviso "🤖 Feito por smith: …", grava
+no Log de atividade e marca os lançamentos criados com "🤖 smith".
+
+### `POST /v1/pendentes/{id}/resolver` (escopo `classificar`)
+Resolve um item de `GET /v1/pendentes` exatamente como o botão da tela: importa (conta ou cartão; compra parcelada
+cria a série inteira), baixa o fixo no ciclo certo e aprende a regra para os próximos meses, ou ignora (o item não
+volta nas próximas sincronizações).
+
+```json
+{ "acao": "importar" | "ignorar",
+  "categoria": "Alimentação",            // opcional; deve existir (GET /v1/categorias). Padrão = sugestao.categoria
+  "titular": "eu" | "familia",           // opcional, só cartão. Padrão = sugestao.titular
+  "fixo": {"gid": 3, "mk": "2026-11"},   // opcional, só conta: o fixo que este débito/crédito pagou; null = nenhum
+  "lembrar": true }                      // opcional (padrão true): aprende descrição → fixo/categoria
+```
+
+- `fixo` omitido mantém o vínculo **automático** da sugestão (regra aprendida ou valor exato — `confianca: "alta"`).
+  Uma sugestão de fixo com `confianca: "media"` (valor próximo) **não** é aplicada sozinha: envie o `fixo` para
+  aceitá-la. Com `fixo`, a categoria padrão passa a ser a do fixo.
+- Resposta `200`: `{id, resolucao: "importado"|"ignorado", categoria, fixo: {gid,mk,descricao}|null, criados: ["c123"]}`
+  (`criados` = ids públicos dos lançamentos novos; uma compra parcelada traz um por parcela).
+- `409 ja_resolvido` se já foi resolvido; `404` se o id não está na lista.
+
+### `POST /v1/sugestoes` (escopo `sugerir`)
+Propõe uma mudança para o dono decidir no app (aviso "🤖 N sugestões" no painel). Nada muda até ele aceitar.
+
+```json
+{ "tipo": "recategorizar", "alvo": {"lancamento": "k21"}, "dados": {"categoria": "Lazer"}, "motivo": "Restaurante de fim de semana" }
+{ "tipo": "nova_categoria", "dados": {"nome": "Pets", "tipo": "despesa"}, "motivo": "Ração aparece todo mês" }
+{ "tipo": "outro", "dados": {}, "motivo": "O seguro do carro vence semana que vem" }
+```
+
+`motivo` é obrigatório (até 500 caracteres) e aparece para o dono. A sugestão é validada contra os dados atuais
+(lançamento existe, categoria existe e é diferente da atual, categoria nova ainda não existe). Máximo de 100
+sugestões abertas por chave. Resposta `201`: `{id, status: "aberta", criadoEm}`.
+
+### `GET /v1/sugestoes?status=aberta|aceita|recusada|todas` (escopo `sugerir`)
+As sugestões **desta chave**, mais novas primeiro: `{sugestoes:[{id, tipo, alvo, dados, motivo, status, criadoEm, resolvidoEm}]}`.
+Para `recategorizar`, `dados` volta enriquecido com `categoriaAtual, descricao, data, valor` (no momento da sugestão).
+
+## Exemplos
 
 ```bash
-curl -s -H "Authorization: Bearer $FF_CHAVE" \
-  https://wnllrhszlantunpwozhv.supabase.co/functions/v1/api/v1/ciclos/atual/resumo
+API=https://wnllrhszlantunpwozhv.supabase.co/functions/v1/api
+curl -s -H "Authorization: Bearer $FF_CHAVE" $API/v1/ciclos/atual/resumo
+
+curl -s -X POST -H "Authorization: Bearer $FF_CHAVE" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" -d '{"acao":"importar","categoria":"Alimentação"}' \
+  $API/v1/pendentes/<id>/resolver
 ```

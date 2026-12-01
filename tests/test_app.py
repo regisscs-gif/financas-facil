@@ -1361,6 +1361,75 @@ def t_cfg_api_chaves(app):
     app.page.wait_for_selector('#api-chaves:has-text("Nenhuma chave ativa")')
 
 
+@teste('Config', 'chaves da API: permissões marcadas viram escopos (classificar, sugerir)')
+def t_cfg_api_escopos(app):
+    app.abrir()
+    app.nav('cfg')
+    app.page.fill('#api-nome', 'smith')
+    app.page.check('#api-esc-classificar')
+    app.page.check('#api-esc-sugerir')
+    app.page.click('button:has-text("Criar chave")')
+    app.esperar_modal('ov-api-token')
+    eq(app.be.api_clientes[0]['escopos'], ['ler', 'classificar', 'sugerir'], 'escopos')
+    app.page.click('#ov-api-token button:has-text("Fechar")')
+    check(not app.page.is_checked('#api-esc-classificar'), 'caixas voltam desmarcadas')
+
+
+def _sug(i, tipo, alvo, dados, motivo):
+    return {'id': 'sug-%d' % i, 'autor': 'smith', 'tipo': tipo, 'alvo': alvo, 'dados': dados, 'motivo': motivo,
+            'status': 'aberta', 'criado_em': '2026-11-26T10:00:00Z'}
+
+
+@teste('API', 'sugestões: aviso no painel; aceitar aplica e salva antes de marcar; recusar não muda nada')
+def t_sugestoes(app):
+    app.be.sugestoes = [
+        _sug(1, 'recategorizar', {'lancamento': 'k21'}, {'categoria': 'Lazer'}, 'Restaurante de fim de semana'),
+        _sug(2, 'nova_categoria', None, {'nome': 'Pets', 'tipo': 'despesa'}, 'Ração todo mês'),
+        _sug(3, 'outro', None, {}, 'Seu seguro vence semana que vem'),
+        _sug(4, 'recategorizar', {'lancamento': 'c999'}, {'categoria': 'Lazer'}, 'Sumiu'),
+    ]
+    app.abrir()
+    app.page.wait_for_selector('#sug-banner:has-text("4 sugestões")')
+    check('smith' in app.texto('#sug-banner'), app.texto('#sug-banner'))
+    app.page.click('#sug-banner')
+    app.esperar_modal('ov-sugestoes')
+    card = app.page.locator('[data-sug="sug-1"]')
+    check('Restaurante' in card.inner_text() and 'Lazer' in card.inner_text(), card.inner_text())
+    n_antes = len(app.be.patches)
+    card.locator('button:has-text("Aceitar")').click()
+    app.esperar_toast('Sugestão aplicada')
+    eq([l['cat'] for l in app.be.ultimo_salvo()['ccLancs'] if l['id'] == 21], ['Lazer'], 'recategorizado e salvo')
+    check(len(app.be.patches) > n_antes, 'salvou')
+    eq(app.be.sugestoes[0]['status'], 'aceita', 'marcada aceita')
+    app.page.locator('[data-sug="sug-2"] button:has-text("Recusar")').click()
+    app.esperar_toast('Sugestão recusada')
+    eq(app.be.sugestoes[1]['status'], 'recusada', 'marcada recusada')
+    check('Pets' not in app.js('()=>db.catsE'), 'recusar não cria a categoria')
+    app.page.locator('[data-sug="sug-4"] button:has-text("Aceitar")').click()
+    app.esperar_toast('não existe mais')
+    eq(app.be.sugestoes[3]['status'], 'aberta', 'alvo sumido: continua aberta p/ recusar')
+    app.page.locator('[data-sug="sug-3"] button:has-text("Ok, visto")').click()
+    app.esperar_toast('marcada como vista')
+    eq(app.be.sugestoes[2]['status'], 'aceita', 'recado visto')
+
+
+def _feito_pelo_smith():
+    d = fx.base_db()
+    d['lancs'].append({'id': 50, 'desc': 'PADARIA', 'val': 12.5, 'data': '2026-11-25', 'cat': 'Alimentação', 'tipo': 'e', 'sub': 'imp', 'plId': 'tx1', 'autor': 'smith'})
+    d['ajustesExternos'] = [{'ts': '2026-11-26T11:00:00Z', 'desc': 'importou "PADARIA" (12,50)', 'autor': 'smith'}]
+    return d
+
+
+@teste('API', 'o que o Smith resolveu pela API aparece com "feito por: smith" (aviso, log e linha)', dados=_feito_pelo_smith)
+def t_autoria_api(app):
+    app.abrir()
+    app.esperar_toast('Feito por smith: importou "PADARIA"')
+    check(any(e.get('action') == 'ajuste_externo' and (e.get('data') or {}).get('autor') == 'smith'
+              for e in app.js("()=>JSON.parse(localStorage.getItem('ff_log')||'[]')")), 'log com autor')
+    app.nav('lanc')
+    check('🤖 smith' in linha(app, '#l-list', 'PADARIA').inner_text(), 'linha marcada')
+
+
 @teste('Config', 'restaurar arquivo inválido é recusado sem alterar dados')
 def t_cfg_backup_invalido(app):
     app.abrir()

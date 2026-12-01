@@ -5,6 +5,7 @@
 // Nunca devolve credenciais, ids de conexão/conta da Pluggy nem tokens.
 
 import * as coreJs from "../_shared/core/index.js";
+import { montarTriagem } from "./gravacao.ts";
 // deno-lint-ignore no-explicit-any
 const core: any = coreJs;
 
@@ -236,12 +237,10 @@ export async function contas(ctx: Contexto) {
 }
 
 export async function pendentes(ctx: Contexto) {
-  const db = ctx.db, ix = core.indicesSync(db);
-  const linhas = (await ctx.pendentes()).filter((r) => !ix.existing[r.pl_id]);
-  const cands = core.buildSyncCandidates(db, core.dadosDePendentes(linhas), ix.existing, ix.existDV).candidates;
-  core.aplicarRegrasCat(db, cands);
+  const db = ctx.db;
+  // Mesma montagem do POST /resolver (gravacao.ts): vínculos de fixo sem âncoras provisórias.
+  const { cands, fixosSup: sup } = montarTriagem(db, await ctx.pendentes());
   const ancoras = core.sugerirAncorasCiclo(db.cfg, db.fixos, cands.filter((c: any) => c.target === "lancs"));
-  const sup = core.montarFixosSup(db, cands, ancoras, []);
   const nomeFixo = (k: string) => { const f = core.fixoSup(sup, k); return f ? { gid: f.gid, mk: f.mk, descricao: f.desc } : null; };
   const itens = cands.map((c: any) => {
     const sugs = core.sugestoesFixo(c, cands, sup);

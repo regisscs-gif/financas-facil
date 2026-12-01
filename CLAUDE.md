@@ -18,7 +18,7 @@ Two users with separate Supabase accounts: **Régis** (Itaú + Nubank) and **Car
 - **`.github/workflows/pages.yml`** — GitHub Actions workflow that deploys the repo root to GitHub Pages. Replaced the legacy Pages builder (see Versioning & Deploy).
 - **`supabase/functions/{connect-token,sync-transactions,sync-agendada,api}/`** — Deno Edge Functions that hold the Pluggy secrets; shared code in `supabase/functions/_shared/` (`pluggy.ts`, `rest.ts`, and `core/` — a **generated, gitignored copy** of the repo-root `core/`, made by `tools/funcoes.sh`).
 - **`pluggy/*.js`** — local Node scripts to test Pluggy without the browser (read `pluggy/.env`, gitignored).
-- **`API.md`** — public contract of the read API (v1) for external clients.
+- **`API.md`** — public contract of the API (v1: reads + classificar/sugerir writes) for external clients.
 - **`manifest.json`, `icon-*`** — PWA assets. **`DOCUMENTACAO.md`** — long-form pt-BR product doc.
 
 ## Running / Testing
@@ -288,14 +288,19 @@ Automatic bank sync (Open Finance aggregator). Replaces manual extrato/fatura im
 
 **Dedup layers:** (a) Pluggy×Pluggy by `plId`/`pluggySeen`; (b) Pluggy×existing by **date+value** (`syncDVKey` — names differ across sources) → pre-unchecked "possível duplicata"; (c) installments by `ccParcKey` (date-independent). The PDF/CSV fatura importers (`parsearFaturaItau/Santander`) also dedup **cross-source** so re-importing a fatura for a Pluggy-managed card doesn't duplicate: parcela by `ccParcKey` (hard skip), non-parcela by value+normalized-desc on the same card (soft "dup?").
 
-## Clientes externos da API (v139, etapa 5)
+## Clientes externos da API (v139–v140, etapas 5–6)
 
-Edge Function **`api`** (`supabase/functions/api/`; contract in **`API.md`** — keep them in sync; incompatible change ⇒ `/v2/`, never edit `/v1/` semantics). `index.ts` authenticates and routes; `v1.ts` turns core results into the public shape (**cents**, `YYYY-MM-DD`, `{mk}` = `YYYY-MM`|`atual`, opaque ids `c<n>`/`k<n>`/`a<n>`/`p<n>`, no Pluggy ids/credentials, account number last 4 only). Errors are always `{erro, mensagem}` (401/403/404/405/422/429/500).
+Edge Function **`api`** (`supabase/functions/api/`; `gravacao.ts` holds the writes; contract in **`API.md`** — keep them in sync; incompatible change ⇒ `/v2/`, never edit `/v1/` semantics). `index.ts` authenticates and routes; `v1.ts` turns core results into the public shape (**cents**, `YYYY-MM-DD`, `{mk}` = `YYYY-MM`|`atual`, opaque ids `c<n>`/`k<n>`/`a<n>`/`p<n>`, no Pluggy ids/credentials, account number last 4 only). Errors are always `{erro, mensagem}` (401/403/404/405/422/429/500).
 - **Keys** (migration `20261201030000_api_clientes.sql`): table `api_clientes` (`token_hash` SHA-256, `escopos ⊂ {ler,sugerir,classificar,escrever}`, `ultimo_uso`, `revogado_em`; RLS: owner select/insert/update). Config → 🔑 Chaves da API (`renderChavesApi`/`criarChaveApi`/`revogarChaveApi`, modal `#ov-api-token`) generates `ff_`+64 hex in the browser, shows it **once**, POSTs only the hash with `escopos:['ler']`. The list loads when the Config page opens.
 - **Auth**: `Authorization: Bearer <token>` → SHA-256 → `rpc/api_autenticar(p_hash)` (security definer, service_role only; `#variable_conflict use_column` — its OUT params share column names) returns the client and bumps `api_uso` (per key+minute); > 60/min ⇒ 429. Every query is pinned to the key's `user_id` (invariant 19). verify_jwt is off.
 - **Reads**: load the blob over a default, run `core.migrar(db)` + `core.syncFaturas(db)` **in memory** — the API never writes on GET. `banco_estado`/`pendentes` are read lazily per request. `/v1/status` reports `APP_VERSION` from the function secret — run `tools/funcoes.sh versao` after each production push.
 - **Tests**: `tests/api/api.test.ts` (contract, on the `fixtures.py` data) + E2E `chaves da API` (the harness mocks `api_clientes`, `be.api_clientes`). The mock doesn't run SQL — test schema/RPC changes against the real DB inside `begin … rollback`.
-- Stage 6 (not built): `classificar`/`sugerir` write routes, `Idempotency-Key` (`api_idempotencia`, 24h), authorship (`resolvido_por`/log "feito por: smith"), suggestions screen.
+- **Writes (v140, etapa 6; migration `20261201040000_api_gravacao.sql`)** in `api/gravacao.ts`:
+  - `POST /v1/pendentes/{id}/resolver` (scope `classificar`) → `core.resolverPendente` (comandos.js): runs `aplicarTriagem` on **one** candidate, rebuilt from **all** open rows by `montarTriagem` (the same builder `GET /v1/pendentes` uses — no provisional anchors, so the suggested fixo is the one applied). Keeps `pluggyLastSync` untouched, stamps `autor` on created lancs/ccLancs (not on regenerated `sub='fat'` rows) and appends to `db.ajustesExternos` via `registrarAutoria`. Blob write with `rev=eq.` → 0 rows ⇒ **409 `conflito`**; only after it succeeds is the `pendentes` row marked (`resolvido_por` = key name; a failure self-heals as `'existente'`).
+  - `POST/GET /v1/sugestoes` (scope `sugerir`) → table `sugestoes` (types `recategorizar` {alvo.lancamento c<n>/k<n>, dados.categoria}, `nova_categoria`, `outro`; validated against current data; ≤100 open per key). Never touches the blob.
+  - **Idempotency**: every POST requires `Idempotency-Key`; `api_idempotencia` stores (key, sha256 of method+path+body, status, response) for 24h → identical replay returns it with `Idempotent-Replay: true`; different body ⇒ 422. 409/5xx are not stored.
+- **App side**: Config key card has scope checkboxes; dashboard `#sug-banner` → `#ov-sugestoes` (`atualizarSugestoesBadge` on init and `verificarNuvem`; `aceitarSugestao` applies the core command, `salvarAgora()`, and only then PATCHes `status:'aceita'`; `recusarSugestao`). Authorship: `registrarAjustesExternos` toasts "🤖 Feito por <autor>: …" and logs `ajuste_externo` with `autor`; `autorTag(l)` shows "🤖 smith" on list rows.
+- Not built: `escrever` (`POST /v1/lancamentos`), auto-import of high-confidence items (REESTRUTURACAO 2.5 — would need an app toggle).
 
 ## Critical invariants — do not break
 

@@ -268,3 +268,58 @@ test('contasImportaveis e prepararContas', () => {
   const accs = core.prepararContas(db, 'item-1', {connector:'Itaú'}, [{id:'a', type:'BANK'}, {id:'c', type:'CREDIT'}]);
   eq(accs.map(x => [x.banco, x.plItemId]), [['Itaú PF', 'item-1'], ['Meu Itaú', 'item-1']]);
 });
+
+// ── resolver um pendente (API / Smith) ──
+function triagemUm(db, transactions){
+  const {candidates} = preparar(db, transactions);
+  const fixosSup = core.montarFixosSup(db, candidates, [], []);
+  return {cands:candidates, fixosSup};
+}
+const FIXO_NET = {id:1, gid:1, desc:'Internet', val:100, dia:15, cat:'Internet', tipo:'e', ini:'2026-01', fim:null};
+
+test('resolverPendente: importa com fixo escolhido, baixa no ciclo, registra autoria e não mexe na marca', () => {
+  const db = novoDb({fixos:[FIXO_NET], pluggyLastSync:'2026-11-20'});
+  const t = triagemUm(db, [tx({plId:'a', description:'PIX VIVO', amount:-99.9, date:'2026-11-15'}),
+                           tx({plId:'b', description:'Padaria', amount:-12.5, date:'2026-11-16'})]);
+  const r = core.resolverPendente(db, Object.assign({id:'a', acao:'importar', fixo:{gid:1, mk:'2026-11'}, hoje:'2026-11-26', agora:'2026-11-26T15:00:00Z', autor:'smith'}, t));
+  assert.ok(r.ok, r.mensagem);
+  eq([r.resolucao, r.ids, r.fixo, r.categoria], ['importado', ['a'], {gid:1, mk:'2026-11', descricao:'Internet'}, 'Internet']);
+  const l = db.lancs.find(x => x.plId === 'a');
+  eq([l.subGid, l.autor, l.cat, l.val], [1, 'smith', 'Internet', 99.9]);
+  eq(db.ocorrs.map(o => [o.gid, o.mk, o.deleted, o.subVal]), [[1, '2026-11', true, 99.9]]);
+  assert.ok(!db.lancs.some(x => x.plId === 'b'), 'só o item pedido');
+  eq(db.pluggyLastSync, '2026-11-20');
+  eq(db.syncRegrasFixo, {[core.regraKey('PIX VIVO')]: 1}, 'aprende (lembrar padrão)');
+  eq(db.ajustesExternos.at(-1), {ts:'2026-11-26T15:00:00Z', autor:'smith', desc:'importou "PIX VIVO" (99,90) → fixo Internet'});
+});
+
+test('resolverPendente: ignorar memoriza; cartão com titular família; erros não alteram nada', () => {
+  const db = novoDb({fixos:[FIXO_NET]});
+  const t = triagemUm(db, [tx({plId:'a', description:'Padaria', amount:-12.5, date:'2026-11-16'}),
+                           card({plId:'k', description:'Presente', amount:80, date:'2026-11-03'})]);
+  const antes = JSON.stringify(db);
+  const args = (o) => Object.assign({hoje:'2026-11-26', agora:'2026-11-26T15:00:00Z', autor:'smith'}, t, o);
+  for (const [o, cod] of [[{id:'x', acao:'importar'}, 'nao_encontrado'], [{id:'a', acao:'apagar'}, 'parametro_invalido'],
+                          [{id:'a', acao:'importar', cat:'Inexistente'}, 'categoria_invalida'],
+                          [{id:'a', acao:'importar', titular:'fam'}, 'parametro_invalido'],
+                          [{id:'k', acao:'importar', fixo:{gid:1, mk:'2026-11'}}, 'parametro_invalido'],
+                          [{id:'a', acao:'importar', fixo:{gid:1, mk:'2026-10'}}, 'fixo_invalido']]) {
+    eq(core.resolverPendente(db, args(o)).erro, cod);
+  }
+  eq(JSON.stringify(db), antes, 'erro não altera o db');
+  assert.ok(core.resolverPendente(db, args({id:'a', acao:'ignorar'})).ok);
+  eq(db.pluggyIgnored.a.desc, 'Padaria');
+  assert.ok(!db.lancs.some(x => x.plId === 'a'));
+  const r = core.resolverPendente(db, args({id:'k', acao:'importar', titular:'fam', cat:'Lazer'}));
+  eq(r.criados.map(c => c.origem), ['cartao']);
+  assert.ok(!db.lancs.some(l => l.sub === 'fat' && l.autor), 'linha de fatura não leva autoria');
+  const k = db.ccLancs.find(x => x.plId === 'k');
+  eq([k.titular, k.cat, k.autor], ['fam', 'Lazer', 'smith']);
+  eq(db.lancs.filter(l => l.sub === 'fat').length, 0, 'syncFaturas rodou e família não vira despesa (inv 2, inv 8)');
+});
+
+test('resolverPendente: fixo já baixado no ciclo é recusado', () => {
+  const db = novoDb({fixos:[FIXO_NET], ocorrs:[{id:1, gid:1, mk:'2026-11', deleted:true, sub:true, subVal:100}]});
+  const t = triagemUm(db, [tx({plId:'a', description:'PIX VIVO', amount:-100, date:'2026-11-15'})]);
+  eq(core.resolverPendente(db, Object.assign({id:'a', acao:'importar', fixo:{gid:1, mk:'2026-11'}, hoje:'2026-11-26'}, t)).erro, 'fixo_ja_pago');
+});

@@ -4,11 +4,14 @@
 // resolve a chave (api_autenticar: ativa? escopos? usos no minuto) e PRENDE tudo ao user_id dela.
 // verify_jwt desligado (o cliente não tem sessão Supabase) — a chave é a única autenticação.
 // Leituras: carrega o pacotão, roda core.migrar + syncFaturas EM MEMÓRIA (nunca grava) e responde.
+// Gravações (POST): exigem Idempotency-Key — a resposta fica guardada 24 h por (chave, Idempotency-Key)
+// e um reenvio idêntico a recebe de novo sem gravar; mesma Idempotency-Key com outro corpo = 422.
 //
 // Deploy: tools/funcoes.sh deploy api
 
 import * as core from "../_shared/core/index.js";
-import { lerFinancas, rest } from "../_shared/rest.ts";
+import { rest } from "../_shared/rest.ts";
+import * as gr from "./gravacao.ts";
 import * as v1 from "./v1.ts";
 
 const LIMITE_POR_MINUTO = 60;
@@ -54,9 +57,28 @@ const LEITURAS: Rota[] = [
   [/^\/v1\/familia$/, (ctx) => v1.familia(ctx)],
 ];
 
-function dbPadrao(): any {
-  return { lancs: [], fixos: [], ocorrs: [], cartoes: [], ccLancs: [], ccPagamentos: [], contas: [], catsR: [], catsE: [],
-    cfg: { modelo: "cal", diaInicio: 1 }, cofrinhos: [], cofrinhoMovs: [], nid: 1, ngid: 1, noid: 1, ncid: 1, nmid: 1 };
+// Rotas fora do escopo 'ler': [método, padrão, escopo, handler(cliente, corpo, params, hoje, ...grupos)].
+type RotaEsc = [string, RegExp, string, (cli: Cliente, corpo: any, params: URLSearchParams, hoje: string, ...g: string[]) => Promise<unknown>];
+const OUTRAS: RotaEsc[] = [
+  ["POST", /^\/v1\/pendentes\/([^/]+)\/resolver$/, "classificar", (cli, corpo, _p, hoje, id) => gr.resolverPendente(cli, id, corpo, hoje)],
+  ["POST", /^\/v1\/sugestoes$/, "sugerir", (cli, corpo) => gr.criarSugestao(cli, corpo)],
+  ["GET", /^\/v1\/sugestoes$/, "sugerir", (cli, _c, params) => gr.listarSugestoes(cli, params)],
+];
+const STATUS_CRIADO: Record<string, number> = { "POST /v1/sugestoes": 201 };
+
+async function idemLer(cli: Cliente, chave: string) {
+  const desde = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const r = await rest("GET", `api_idempotencia?cliente_id=eq.${cli.cliente_id}&chave=eq.${encodeURIComponent(chave)}&criado_em=gt.${desde}&select=hash_pedido,status,resposta`);
+  return r && r.length ? r[0] : null;
+}
+async function idemGravar(cli: Cliente, chave: string, hash: string, status: number, resposta: unknown) {
+  try {
+    const antes = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    await rest("DELETE", `api_idempotencia?cliente_id=eq.${cli.cliente_id}&criado_em=lt.${antes}`);
+    await rest("POST", "api_idempotencia?on_conflict=cliente_id,chave",
+      { cliente_id: cli.cliente_id, chave, hash_pedido: hash, status, resposta, criado_em: new Date().toISOString() },
+      { Prefer: "resolution=merge-duplicates,return=minimal" });
+  } catch (e) { console.error("idempotencia", e); }
 }
 
 Deno.serve(async (req: Request) => {
@@ -69,30 +91,64 @@ Deno.serve(async (req: Request) => {
     if (cli.usos_no_minuto > LIMITE_POR_MINUTO) {
       return erro(429, "limite_excedido", `Mais de ${LIMITE_POR_MINUTO} pedidos por minuto`, { "Retry-After": "60" });
     }
-    if (req.method !== "GET") {
-      const existe = LEITURAS.some(([re]) => re.test(caminho));
-      return existe ? erro(405, "metodo_nao_permitido", "Use GET nesta rota") : erro(404, "rota_inexistente", "Rota não existe: " + caminho);
+    const hoje = core.hojeEm("America/Sao_Paulo");
+    const outra = OUTRAS.find(([m, re]) => m === req.method && re.test(caminho));
+    if (outra) return await escrita(req, cli, caminho, outra, url.searchParams, hoje);
+    const rota = req.method === "GET" ? LEITURAS.find(([re]) => re.test(caminho)) : undefined;
+    if (!rota) {
+      const existe = LEITURAS.some(([re]) => re.test(caminho)) || OUTRAS.some(([, re]) => re.test(caminho));
+      return existe ? erro(405, "metodo_nao_permitido", "Método não aceito nesta rota") : erro(404, "rota_inexistente", "Rota não existe: " + caminho);
     }
-    const rota = LEITURAS.find(([re]) => re.test(caminho));
-    if (!rota) return erro(404, "rota_inexistente", "Rota não existe: " + caminho);
     if (cli.escopos.indexOf("ler") < 0) return erro(403, "escopo_insuficiente", "Esta chave não tem o escopo 'ler'");
 
-    const fin = await lerFinancas(cli.user_id);
-    if (!fin) return erro(404, "sem_dados", "Conta sem dados");
-    const db = Object.assign(dbPadrao(), fin.dados || {});
-    core.migrar(db);          // a API sempre lê pela versão migrada (só em memória)
-    core.syncFaturas(db);
+    const { db } = await gr.carregarDb(cli.user_id);   // versão migrada, só em memória
     let be: any, pend: any[] | undefined;
     const ctx: v1.Contexto = {
-      db, hoje: core.hojeEm("America/Sao_Paulo"), params: url.searchParams,
+      db, hoje, params: url.searchParams,
       bancoEstado: async () => be !== undefined ? be : (be = ((await rest("GET", `banco_estado?user_id=eq.${cli.user_id}&select=*`)) || [])[0] || null),
-      pendentes: async () => pend ?? (pend = (await rest("GET", `pendentes?user_id=eq.${cli.user_id}&resolvido_em=is.null&select=pl_id,conta,transacao&order=criado_em`)) || []),
+      pendentes: async () => pend ?? (pend = await gr.linhasAbertas(cli.user_id)),
     };
     const grupos = caminho.match(rota[0])!.slice(1).map(decodeURIComponent);
     return json(await rota[1](ctx, ...grupos));
   } catch (e) {
-    if (e instanceof v1.ErroApi) return erro(e.status, e.codigo, e.message);
-    console.error(e);
-    return erro(500, "erro_interno", "Erro interno");
+    return respostaDeErro(e);
   }
 });
+
+function respostaDeErro(e: unknown): Response {
+  if (e instanceof v1.ErroApi) return erro(e.status, e.codigo, e.message);
+  console.error(e);
+  return erro(500, "erro_interno", "Erro interno");
+}
+
+async function escrita(req: Request, cli: Cliente, caminho: string, rota: RotaEsc, params: URLSearchParams, hoje: string): Promise<Response> {
+  const [metodo, re, escopo, fn] = rota;
+  if (cli.escopos.indexOf(escopo) < 0) return erro(403, "escopo_insuficiente", `Esta chave não tem o escopo '${escopo}'`);
+  const grupos = caminho.match(re)!.slice(1).map(decodeURIComponent);
+  if (metodo === "GET") {
+    try { return json(await fn(cli, null, params, hoje, ...grupos)); } catch (e) { return respostaDeErro(e); }
+  }
+  const chave = (req.headers.get("Idempotency-Key") || "").trim();
+  if (!chave || chave.length > 200) return erro(422, "idempotency_key_obrigatoria", "Envie o header Idempotency-Key (1–200 caracteres, único por operação)");
+  const texto = await req.text();
+  let corpo: unknown;
+  try { corpo = texto ? JSON.parse(texto) : null; } catch (_) { return erro(422, "json_invalido", "Corpo não é JSON válido"); }
+  const hash = await sha256(metodo + " " + caminho + " " + texto);
+  const ant = await idemLer(cli, chave);
+  if (ant) {
+    if (ant.hash_pedido !== hash) return erro(422, "idempotency_key_reutilizada", "Esta Idempotency-Key já foi usada com outro pedido");
+    return json(ant.resposta, ant.status, { "Idempotent-Replay": "true" });
+  }
+  let status: number, resposta: unknown;
+  try {
+    resposta = await fn(cli, corpo, params, hoje, ...grupos);
+    status = STATUS_CRIADO[metodo + " " + caminho] ?? 200;
+  } catch (e) {
+    const r = respostaDeErro(e);
+    status = r.status;
+    resposta = await r.json();
+  }
+  // 409 (conflito/repetir) e 5xx não ficam guardados: o reenvio com a mesma chave tenta de verdade.
+  if (status < 500 && status !== 409) await idemGravar(cli, chave, hash, status, resposta);
+  return json(resposta, status);
+}

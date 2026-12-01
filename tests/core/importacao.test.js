@@ -231,3 +231,23 @@ test('inv 10: reconciliar parcela avulsa absorve o débito (uma linha só, parce
   eq(db.lancs.map(l => [l.id, !!l.pago]), [[1, false], [2, true]]);
   eq(db.lancs[1].obs, 'PAGTO CURSO');
 });
+
+// ── lista "a classificar" ──
+test('pendentes: linhas novas sem o que já existe; remontagem igual à sync direta', () => {
+  const db = novoDb({lancs:[{id:1, sub:'imp', tipo:'e', desc:'X', val:10, data:'2026-11-01', plId:'ja'}]});
+  const data = {accounts:[{id:'acc-cc', type:'BANK', banco:'Itaú', plItemId:'item-1'}, {id:'acc-card', type:'CREDIT', banco:'Itaú', plItemId:'item-1'}],
+    transactions:[tx({plId:'ja', description:'X', amount:-10, date:'2026-11-01'}),
+                  tx({plId:'a', description:'Mercado', amount:-80, date:'2026-11-06'}),
+                  tx({plId:'a', description:'Mercado', amount:-80, date:'2026-11-06'}),
+                  card({plId:'t1', description:'LOJA TV 1/3', amount:300, date:'2026-11-04', installment:{n:1, total:3}}),
+                  card({plId:'t2', description:'LOJA TV 2/3', amount:300, date:'2026-12-04', installment:{n:2, total:3}})]};
+  const ix = core.indicesSync(db);
+  const linhas = core.linhasPendentes(data, ix.existing);
+  eq(linhas.map(r => [r.pl_id, r.item_id, r.conta.banco]), [['a', 'item-1', 'Itaú'], ['t1', 'item-1', 'Itaú'], ['t2', 'item-1', 'Itaú']]);
+  const direto = core.buildSyncCandidates(db, data, ix.existing, ix.existDV).candidates;
+  const remontado = core.buildSyncCandidates(db, core.dadosDePendentes(linhas), ix.existing, ix.existDV).candidates;
+  eq(remontado.map(c => [c.desc, c.val, c.target]), direto.map(c => [c.desc, c.val, c.target]).filter((x, i, a) => i === a.findIndex(y => y[0] === x[0])));
+  eq(core.idsDoCandidato(remontado.find(c => c.installmentGroup)), ['t1', 't2']);
+  db.pluggyIgnored = {a:{}};
+  eq(core.pendentesJaResolvidos(linhas, core.indicesSync(db).existing), ['a']);
+});

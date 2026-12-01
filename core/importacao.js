@@ -266,3 +266,35 @@ export function aplicarTriagem(db,cands,fixosSup,ancoras,hoje){
   syncFaturas(db);
   return{lancs:addL,cc:addC,fixosSup:nSup,ignorados:nIgn,ancoras:ancorasGravadas,regras:nReg};
 }
+
+// ── Lista "a classificar" persistida (tabela pendentes) ──
+// A linha guarda a transação bruta + a conta; os candidatos são remontados na leitura.
+
+// Linhas novas a partir do retorno da sync (data = {accounts, transactions}), sem as que já
+// estão no pacotão (existing = indicesSync(db).existing). Contas precisam trazer banco/plItemId.
+export function linhasPendentes(data,existing){
+  var accById={};(data.accounts||[]).forEach(function(a){accById[a.id]=a;});
+  var vistos={},out=[];
+  (data.transactions||[]).forEach(function(t){
+    if(!t.plId||existing[t.plId]||vistos[t.plId])return;
+    vistos[t.plId]=true;
+    var a=accById[t.accountId]||{};
+    out.push({pl_id:t.plId,item_id:a.plItemId||null,conta:{id:t.accountId,type:a.type||t.accountType,banco:a.banco||null,plItemId:a.plItemId||null},transacao:t});
+  });
+  return out;
+}
+// Linhas pendentes → o formato que buildSyncCandidates recebe.
+export function dadosDePendentes(linhas){
+  var accs={},txs=[];
+  linhas.forEach(function(r){
+    var c=r.conta||{};if(c.id&&!accs[c.id])accs[c.id]={id:c.id,type:c.type,banco:c.banco||'Banco',plItemId:c.plItemId};
+    txs.push(r.transacao);
+  });
+  return{accounts:Object.keys(accs).map(function(k){return accs[k];}),transactions:txs};
+}
+// pl_ids das linhas que o pacotão já resolveu (importadas, vistas ou ignoradas).
+export function pendentesJaResolvidos(linhas,existing){
+  return linhas.filter(function(r){return existing[r.pl_id];}).map(function(r){return r.pl_id;});
+}
+// Ids de transação Pluggy de um candidato (parcelamento agrupado tem vários).
+export function idsDoCandidato(c){return(c.plIds&&c.plIds.length)?c.plIds.filter(Boolean):(c.plId?[c.plId]:[]);}

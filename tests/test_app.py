@@ -145,8 +145,9 @@ def t_save_conflito(app):
     app.abrir()
     _gravacao_externa(app, 'Externo')
     n = len(app.be.patches)
-    app.js("()=>{db.lancs[0].desc='Local';salvar();}")
+    app.js("()=>{db.lancs[0].desc='Local';db.campoSoLocal={x:1};salvar();}")
     app.esperar_toast('alterados em outro lugar')
+    eq(app.js('()=>db.campoSoLocal'), None, 'recarrega sobre um db limpo: nada da alteração descartada sobrevive')
     eq(len(app.be.patches), n, 'não gravou por cima da versão mais nova')
     eq(app.be.dados['lancs'][0]['desc'], 'Externo', 'nuvem intacta')
     eq(app.db()['lancs'][0]['desc'], 'Externo', 'app recarregou a versão da nuvem')
@@ -1037,15 +1038,77 @@ def t_pl_regras(app):
     eq((sup[1]['subVal'], sup[2]['subVal'], sup[3]['subVal']), (0, 2510, 112), 'pago por fora (0) / ligados (valor real)')
 
 
-@teste('Pluggy', 'fechar o preview sem concluir não avança a marca d\'água', pluggy=fx.pluggy_itau,
+@teste('Pluggy', 'lista a classificar na nuvem: fechar no meio não perde nada; reabrir o app mostra o aviso', pluggy=fx.pluggy_itau,
        dados=lambda: fx.com_pluggy_configurado(pluggyLastSync='2026-11-01'))
-def t_pl_cancel(app):
+def t_pl_pendentes(app):
+    app.abrir()
+    check(not app.visivel('#pend-banner'), 'sem pendentes, sem aviso')
+    sincronizar(app)
+    app.esperar_modal('ov-sync')
+    eq(len(app.be.pendentes), 9, 'todas as transações novas foram para a nuvem')
+    eq(app.db().get('pluggyLastSync'), '2026-11-26', 'marca d\'água avança quando os itens entram na lista')
+    app.page.click('#ov-sync .cbtn')
+    app.abrir()                                    # fecha e reabre o app
+    app.page.wait_for_selector('#pend-banner', state='visible')
+    check('9 transações do banco a classificar' in app.texto('#pend-banner'), app.texto('#pend-banner'))
+    app.page.click('#pend-banner')
+    app.esperar_modal('ov-sync')
+    app.page.click('.sy-tab:has-text("Todos")')
+    check('LOJA TV' in app.texto('#sync-content') and 'IMOBILIARIA LAR' in app.texto('#sync-content'), 'mesmos itens de volta')
+    app.page.click('#sync-merge-btn')
+    app.esperar_toast('importado')
+    app.page.wait_for_function("()=>document.getElementById('pend-banner').style.display==='none'", timeout=5000)
+    res = {k: r.get('resolucao') for k, r in app.be.pendentes.items()}
+    eq(sorted(k for k, v in res.items() if v == 'ignorado'), ['c-est', 'p-dup', 'p-fat'], 'desmarcados → ignorado')
+    eq(sorted(k for k, v in res.items() if v == 'importado'), ['c-ifood', 'c-tv1', 'p-alug', 'p-net', 'p-pix', 'p-sal'], 'marcados → importado')
+    check(all(r.get('resolvido_por') == 'app' for r in app.be.pendentes.values()), 'autoria')
+
+
+@teste('Pluggy', 'pendente que já está no pacotão é resolvido sozinho (gravação caiu no meio)',
+       dados=lambda: fx.com_pluggy_configurado(lancs=fx.base_db()['lancs'] + [
+           {'id': 801, 'desc': 'Pix enviado Joao Silva', 'val': 45, 'data': '2026-11-18', 'cat': 'Outros', 'tipo': 'e', 'sub': 'imp', 'plId': 'p-pix'}]))
+def t_pl_pend_autoresolve(app):
+    tx = {t['plId']: t for t in fx.pluggy_itau()['transactions']}
+    for i, pid in enumerate(['p-pix', 'p-net']):
+        app.be.pendentes[pid] = {'pl_id': pid, 'conta': {'id': 'acc-cc', 'type': 'BANK', 'banco': 'Itaú', 'plItemId': 'item-1'},
+                                 'transacao': tx[pid], 'resolvido_em': None, '_ordem': i}
+    app.abrir()
+    app.page.wait_for_selector('#pend-banner', state='visible')
+    check('1 transação do banco' in app.texto('#pend-banner'), 'conta só o que falta: %s' % app.texto('#pend-banner'))
+    app.page.click('#pend-banner')
+    app.esperar_modal('ov-sync')
+    app.page.click('.sy-tab:has-text("Todos")')
+    check('Joao Silva' not in app.texto('#sync-content'), 'já importado não volta à triagem')
+    eq(app.be.pendentes['p-pix'].get('resolucao'), 'existente', 'resolvido como existente')
+
+
+@teste('Pluggy', 'nuvem recusa a lista a classificar: avisa e não avança a marca d\'água', pluggy=fx.pluggy_itau,
+       dados=lambda: fx.com_pluggy_configurado(pluggyLastSync='2026-11-01'))
+def t_pl_pend_falha(app):
+    app.abrir()
+    app.be.falhar_pendentes = True
+    sincronizar(app)
+    app.esperar_toast('Não consegui guardar')
+    check(not app.modal('ov-sync'), 'não abre a triagem')
+    eq(app.db().get('pluggyLastSync'), '2026-11-01', 'marca d\'água')
+
+
+@teste('Pluggy', 'conflito ao gravar a triagem: pendentes continuam pendentes', pluggy=fx.pluggy_itau,
+       dados=fx.com_pluggy_configurado)
+def t_pl_pend_conflito(app):
     app.abrir()
     sincronizar(app)
     app.esperar_modal('ov-sync')
-    app.page.click('#ov-sync .cbtn')
-    app.page.wait_for_timeout(1200)
-    eq(app.db().get('pluggyLastSync'), '2026-11-01', 'marca d\'água')
+    app.salvo()
+    _gravacao_externa(app, 'Externo')
+    app.page.click('#sync-merge-btn')
+    app.esperar_toast('alterados em outro lugar')
+    check(all(not r.get('resolvido_em') for r in app.be.pendentes.values()), 'nada marcado como resolvido')
+    app.nav('dash')
+    app.page.wait_for_selector('#pend-banner', state='visible')
+    eq(app.js("()=>Object.keys(db.pluggyIgnored||{}).length+Object.keys(db.pluggySeen||{}).length"), 0,
+       'nada da triagem descartada sobra na memória depois de recarregar')
+    check('9 transações' in app.texto('#pend-banner'), 'aviso continua com tudo pendente: %s' % app.texto('#pend-banner'))
 
 
 @teste('Pluggy', 'recuo da janela (dias) recalcula "a partir de" e a dica',

@@ -74,6 +74,8 @@ class Backend:
         self.pluggy = pluggy or {'item': {'id': 'item-1', 'status': 'UPDATED', 'connector': 'Itaú'},
                                  'accounts': [], 'transactions': []}
         self.sync_calls = []
+        self.pendentes = {}        # tabela pendentes: pl_id → linha
+        self.falhar_pendentes = False
 
     def ultimo_salvo(self):
         return self.patches[-1] if self.patches else None
@@ -134,6 +136,27 @@ def install_routes(ctx, be):
                 be.dados = body.get('dados')
                 be.rev += 1
                 return route.fulfill(status=200, json=[{'rev': be.rev}])
+        if '/rest/v1/pendentes' in url:
+            from urllib.parse import unquote
+            if be.falhar_pendentes:
+                return route.fulfill(status=500, body='')
+            if req.method == 'GET':
+                rows = [r for r in be.pendentes.values() if not ('resolvido_em=is.null' in url and r.get('resolvido_em'))]
+                rows.sort(key=lambda r: r['_ordem'])
+                campos = re.search(r'select=([^&]+)', url).group(1).split(',')
+                return route.fulfill(status=200, json=[{k: r.get(k) for k in campos} for r in rows])
+            if req.method == 'POST':
+                for r in json.loads(req.post_data or '[]'):
+                    if r['pl_id'] not in be.pendentes:   # resolution=ignore-duplicates
+                        be.pendentes[r['pl_id']] = dict(r, resolvido_em=None, _ordem=len(be.pendentes))
+                return route.fulfill(status=201, body='')
+            if req.method == 'PATCH':
+                ids = re.findall(r'"([^"]+)"', unquote(re.search(r'pl_id=in\.\(([^)]*)\)', unquote(url)).group(1)))
+                body = json.loads(req.post_data or '{}')
+                for i in ids:
+                    if i in be.pendentes:
+                        be.pendentes[i].update(body)
+                return route.fulfill(status=204, body='')
         if '/functions/v1/connect-token' in url:
             return route.fulfill(status=200, json={'accessToken': 'tok-teste'})
         if '/functions/v1/sync-transactions' in url:

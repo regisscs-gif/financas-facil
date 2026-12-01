@@ -208,6 +208,7 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
   <!-- DASHBOARD -->
   <div class="page on" id="pg-dash">
     <div id="dash-col1">
+      <div id="pend-banner" class="card" style="display:none;align-items:center;gap:10px;cursor:pointer;font-size:13px;border:1px solid #3a3f7a" onclick="abrirPendentes()"></div>
       <div class="card">
         <div style="font-size:11px;color:#7b80a0;margin-bottom:3px">Saldo do Mês</div>
         <div style="font-size:26px;font-weight:800" id="d-sal">R$ 0,00</div>
@@ -271,7 +272,7 @@ input,select{width:100%;background:#22263a;border:1px solid #2a2f4a;color:#e8eaf
       <label style="margin-top:8px">Recuo automático da janela (dias)</label>
       <input id="sync-buffer" type="number" min="0" max="90" step="1" style="margin-bottom:4px" oninput="onSyncBuffer()">
       <div style="font-size:11px;color:#7b80a0;margin-bottom:4px">A cada sync a janela parte da última sincronização menos estes dias — capta lançamentos que o Open Finance adiciona com atraso.</div>
-      <button class="sbtn" style="margin-top:8px" onclick="sincronizarBanco()">🔄 Sincronizar transações (preview)</button>
+      <button class="sbtn" style="margin-top:8px" onclick="sincronizarBanco()">🔄 Sincronizar transações</button>
       <button id="btn-ignorados" class="sbtn" style="margin-top:8px;background:#22263a;display:none" onclick="abrirIgnorados()">🚫 Registros ignorados</button>
     </div>
     <div class="card">
@@ -632,7 +633,7 @@ var SUPA_KEY = 'sb_publishable_6ZhEzVOgrV0zm5xV_yW0Kg_NbNhMZ4s';
 var supa = supabase.createClient(SUPA_URL, SUPA_KEY);
 var TABLE='financas';
 
-var APP_VERSION = 'v136';
+var APP_VERSION = 'v137';
 
 var currentUser = null;
 var accessToken = null;
@@ -744,7 +745,7 @@ async function carregarDados(){
       var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=dados,rev',{ headers:hdrs });
       if(!res.data || !res.data.length) throw new Error('linha do usuário não encontrada');
       var d = res.data[0].dados;
-      if(d) db = Object.assign({},db,d);
+      db = Object.assign(dbPadrao(), d||{});
       dbRev = res.data[0].rev;
       dadosMaisNovos = (db.schemaVersion||0) > SCHEMA_VERSION;
       dadosCarregados = !dadosMaisNovos;
@@ -780,9 +781,10 @@ function registrarAjustesExternos(){
 }
 
 async function salvarNuvem(){
-  if(!currentUser || !dadosCarregados) return;
-  if(salvando){ salvarPend = true; return; } // serializa: a próxima gravação usa o rev devolvido por esta
+  if(!currentUser || !dadosCarregados) return false;
+  if(salvando){ salvarPend = true; return false; } // serializa: a próxima gravação usa o rev devolvido por esta
   salvando = true;
+  var ok = false;
   document.getElementById('saving-indicator').style.display='inline';
   try{
     var hdrs = await authHeaders();
@@ -791,12 +793,21 @@ async function salvarNuvem(){
       {dados:db, updated_at: new Date().toISOString()},
       {headers:hdrs}
     );
-    if(res.data && res.data.length) dbRev = res.data[0].rev;
+    if(res.data && res.data.length){ dbRev = res.data[0].rev; ok = true; }
     else { salvarPend = false; await conflitoNuvem(); }
   }catch(e){ console.warn('Erro ao salvar:',e); logError('salvarNuvem', e); }
   salvando = false;
   document.getElementById('saving-indicator').style.display='none';
   if(salvarPend){ salvarPend = false; salvarNuvem(); }
+  return ok;
+}
+
+// Grava já (sem o debounce) e diz se a nuvem aceitou — para passos que só podem seguir depois
+// que o pacotão foi gravado (ex.: marcar pendentes como resolvidos).
+async function salvarAgora(){
+  clearTimeout(saveTimer); saveTimer = null;
+  while(salvando) await new Promise(function(r){setTimeout(r,50);});
+  return await salvarNuvem();
 }
 
 function salvar(){
@@ -825,6 +836,7 @@ async function verificarNuvem(){
   try{
     var hdrs = await authHeaders();
     var res = await axios.get(SUPA_URL+'/rest/v1/'+TABLE+'?user_id=eq.'+currentUser.id+'&select=rev',{ headers:hdrs });
+    atualizarPendentesBadge();
     if(!res.data || !res.data.length || res.data[0].rev === dbRev || salvando || saveTimer) return;
     var revAnt = dbRev;
     if(await carregarDados()){
@@ -864,7 +876,7 @@ function restaurarBackup(input){
     if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.lancs)){toast('Não parece um backup do FinançasFácil.');return;}
     var resumo=(parsed.lancs||[]).length+' lançamentos, '+(parsed.cartoes||[]).length+' cartões, '+(parsed.fixos||[]).length+' fixos';
     confirmar('Restaurar este backup? Isto SUBSTITUI todos os dados atuais desta conta ('+resumo+'). Não dá para desfazer.',function(){
-      db=Object.assign({},db,parsed);
+      db=Object.assign(dbPadrao(),parsed);
       log('backup_restore',{lancs:(db.lancs||[]).length});
       salvarNuvem().then(function(){render();toast('✓ Backup restaurado.');});
     });
@@ -874,15 +886,20 @@ function restaurarBackup(input){
 }
 
 // ── DADOS ────────────────────────────────────────────────
-var db = {
-  lancs:[], fixos:[], ocorrs:[],
-  cartoes:[], ccLancs:[], ccPagamentos:[], contas:[],
-  catsR:['Salário','Freelance','Investimentos','Outros'],
-  catsE:['Moradia','Alimentação','Transporte','Saúde','Lazer','Educação','Vestuário','Outros'],
-  cfg:{ modelo:'cal', diaInicio:1 }, // ciclo financeiro
-  cofrinhos:[], cofrinhoMovs:[],
-  nid:1, ngid:1, noid:1, ncid:1, nmid:1
-};
+// db vazio padrão. Carregar/restaurar SEMPRE parte de um novo (nunca do db em memória): misturar
+// por cima do atual deixava sobreviver campos da alteração local descartada num conflito.
+function dbPadrao(){
+  return {
+    lancs:[], fixos:[], ocorrs:[],
+    cartoes:[], ccLancs:[], ccPagamentos:[], contas:[],
+    catsR:['Salário','Freelance','Investimentos','Outros'],
+    catsE:['Moradia','Alimentação','Transporte','Saúde','Lazer','Educação','Vestuário','Outros'],
+    cfg:{ modelo:'cal', diaInicio:1 }, // ciclo financeiro
+    cofrinhos:[], cofrinhoMovs:[],
+    nid:1, ngid:1, noid:1, ncid:1, nmid:1
+  };
+}
+var db = dbPadrao();
 
 var curM=new Date().getMonth(), curY=new Date().getFullYear();
 var tipo='e', fixTipo='e', titular='eu';
@@ -2113,10 +2130,15 @@ async function sincronizarBanco(){
       all.transactions=all.transactions.concat(d.transactions||[]);
     }
     all.counts={accounts:all.accounts.length,transactions:all.transactions.length};
-    log('pluggy_sync',{itens:items.length,contas:all.counts.accounts,tx:all.counts.transactions});
-    // NÃO avança a marca d'água aqui: só ao CONCLUIR a triagem (confirmarMergeSync).
-    // Se o usuário cancelar o preview, o próximo sync relê a mesma janela (nada some).
-    mostrarPreviewSync(all);
+    // As novas entram na lista "a classificar" da nuvem; só então a marca d'água avança
+    // (fechar a triagem no meio não perde nada: os itens continuam pendentes).
+    var linhas=core.linhasPendentes(all,core.indicesSync(db).existing);
+    if(linhas.length&&!(await gravarPendentes(linhas))){toast('Não consegui guardar as transações na lista a classificar. Tente de novo.');return;}
+    log('pluggy_sync',{itens:items.length,contas:all.counts.accounts,tx:all.counts.transactions,novas:linhas.length});
+    db.pluggyLastSync=hoje();salvar();
+    var sfm=document.getElementById('sync-from');if(sfm)sfm.value=syncFromDefault();
+    atualizarSyncHint();
+    await abrirPendentes(all.transactions);
   }catch(e){
     console.error(e);
     var dd=e&&e.response&&e.response.data;
@@ -2132,7 +2154,54 @@ function isCardPaymentPl(cat,desc){return core.isCardPaymentPl(cat,desc);}
 function syncDVKey(data,val){return core.syncDVKey(data,val);}
 function shiftMonth(ds,k){return core.shiftMonth(ds,k);}
 function buildSyncCandidates(data,existing,existDV){return core.buildSyncCandidates(db,data,existing,existDV);}
-function mostrarPreviewSync(data){
+// ── Lista "a classificar" (tabela pendentes, v137) ──
+// Linhas = transações brutas da Pluggy ainda não triadas; os candidatos são remontados pelo core
+// contra os dados atuais a cada abertura. Linha já presente no pacotão → resolvida ('existente').
+var PEND_URL=SUPA_URL+'/rest/v1/pendentes',pendentesN=0;
+async function gravarPendentes(linhas){
+  try{
+    var hdrs=await authHeaders();hdrs['Prefer']='resolution=ignore-duplicates,return=minimal';
+    await axios.post(PEND_URL,linhas.map(function(r){return Object.assign({user_id:currentUser.id,criado_por:'app'},r);}),{headers:hdrs});
+    return true;
+  }catch(e){logError('gravarPendentes',e);return false;}
+}
+async function carregarPendentes(campos){
+  var hdrs=await authHeaders();
+  var res=await axios.get(PEND_URL+'?user_id=eq.'+currentUser.id+'&resolvido_em=is.null&select='+(campos||'pl_id,conta,transacao')+'&order=criado_em',{headers:hdrs});
+  return res.data||[];
+}
+async function resolverPendentes(ids,resolucao){
+  if(!ids.length)return true;
+  try{
+    var hdrs=await authHeaders();
+    var lista=ids.map(function(i){return '"'+String(i).replace(/"/g,'')+'"';}).join(',');
+    await axios.patch(PEND_URL+'?user_id=eq.'+currentUser.id+'&pl_id=in.('+encodeURIComponent(lista)+')',
+      {resolvido_em:new Date().toISOString(),resolucao:resolucao,resolvido_por:'app'},{headers:hdrs});
+    return true;
+  }catch(e){logError('resolverPendentes',e);return false;}
+}
+// Aviso no dashboard: quantas transações esperam classificação.
+async function atualizarPendentesBadge(){
+  if(!currentUser||!dadosCarregados)return;
+  try{
+    var ex=core.indicesSync(db).existing;
+    pendentesN=(await carregarPendentes('pl_id')).filter(function(r){return !ex[r.pl_id];}).length;
+  }catch(e){logError('atualizarPendentesBadge',e);return;}
+  var el=document.getElementById('pend-banner');if(!el)return;
+  el.style.display=pendentesN?'flex':'none';
+  el.innerHTML='<span style="font-size:18px">📥</span><span style="flex:1"><b>'+pendentesN+' transaç'+(pendentesN!==1?'ões':'ão')+'</b> do banco a classificar</span><span style="color:#818cf8">Classificar ›</span>';
+}
+// Abre a triagem com o que está pendente na nuvem. buscadas = transações recém-trazidas pela
+// sync (só para explicar por que não há nada novo).
+async function abrirPendentes(buscadas){
+  var linhas;
+  try{linhas=await carregarPendentes();}catch(e){logError('carregarPendentes',e);toast('Não consegui ler a lista a classificar. Verifique a conexão.');return;}
+  var ex=core.indicesSync(db).existing,jaFeitos=core.pendentesJaResolvidos(linhas,ex);
+  if(jaFeitos.length){resolverPendentes(jaFeitos,'existente');linhas=linhas.filter(function(r){return !ex[r.pl_id];});}
+  mostrarPreviewSync(core.dadosDePendentes(linhas),buscadas);
+  atualizarPendentesBadge();
+}
+function mostrarPreviewSync(data,buscadas){
   syncData=data;
   var ix=core.indicesSync(db);
   var r=buildSyncCandidates(data,ix.existing,ix.existDV);
@@ -2140,7 +2209,8 @@ function mostrarPreviewSync(data){
   // 0 candidatos novos: não abre preview vazio em silêncio — explica o porquê (dados já importados /
   // conexão sem lançamentos recentes). Distingue "funcionou, nada novo" de "quebrado".
   if(!syncCands.length){
-    var txs=(data.transactions||[]),ult='';txs.forEach(function(t){if((t.date||'')>ult)ult=t.date;});
+    if(!buscadas){toast('Nada a classificar.');return;}
+    var txs=buscadas,ult='';txs.forEach(function(t){if((t.date||'')>ult)ult=t.date;});
     function _brd(iso){var p=(iso||'').split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:iso;}
     toast(txs.length
       ? ('Nenhuma transação nova. A conexão só tem dados até '+_brd(ult)+' (já importados). Se faltam lançamentos recentes, pode ser atraso do Open Finance — tente mais tarde.')
@@ -2366,21 +2436,25 @@ function desligarSyncFixo(k){var o=syncFxDono(k);if(o){o.fx=null;o.fxSrc=null;}d
 function toggleSyncFora(k){var f=syncFx(k);if(!f)return;f.fora=!f.fora;desenharSyncFixos();renderSyncPreview();}
 function ligarSyncDoFixo(i){var c=syncCands[i],f=syncFx(syncFixoPick);if(!c||!f)return;
   f.fora=false;c.fx=syncFixoPick;c.fxSrc='manual';c.cat=f.cat;c.checked=true;c.rev=true;syncFixoPick=null;desenharSyncFixos();renderSyncPreview();}
-function confirmarMergeSync(){
+async function confirmarMergeSync(){
+  var idsImp=[],idsIgn=[];
+  syncCands.forEach(function(c){var alvo=c.checked?idsImp:idsIgn;core.idsDoCandidato(c).forEach(function(p){alvo.push(p);});});
   var r=core.importarTriagem(db,{cands:syncCands,fixosSup:syncFixosSup,ancoras:syncAncoras,hoje:hoje()});
   if(!r.ok){toast(r.mensagem);return;}
   if(r.ancoras.length)log('ciclo_ancora',{ancoras:r.ancoras});
   syncAncoras=[];
-  var sfm=document.getElementById('sync-from');if(sfm)sfm.value=syncFromDefault();
-  atualizarSyncHint();
   log(r.log[0],r.log[1]);
-  salvar();render();
+  render();
   fechar('ov-sync');fechar('ov-sync-item');fechar('ov-sync-fixos');
   var msg='✓ '+(r.lancs+r.cc)+' importado(s)';
   if(r.ignorados)msg+=' · '+r.ignorados+' ignorado(s)';
   if(r.fixosSup)msg+=' · '+r.fixosSup+' fixo(s) baixado(s)';
   if(r.regras)msg+=' · '+r.regras+' regra(s) aprendida(s)';
   toast(msg);
+  // Só marca os pendentes depois que o pacotão foi aceito pela nuvem. Se a marcação falhar,
+  // a próxima leitura os resolve sozinha (o plId já está no pacotão).
+  if(await salvarAgora()){await resolverPendentes(idsImp,'importado');await resolverPendentes(idsIgn,'ignorado');}
+  atualizarPendentesBadge();
 }
 function selecionarArquivoCartao(ccId){
   curCCId=ccId;
@@ -3855,6 +3929,7 @@ async function init(){
     syncFaturas();
     salvar();
     render();
+    atualizarPendentesBadge();
     if(_rp&&_rp.criados)setTimeout(function(){toast('✓ Reprocessamento: '+_rp.criados+' parcela'+(_rp.criados!==1?'s':'')+' futura'+(_rp.criados!==1?'s':'')+' criada'+(_rp.criados!==1?'s':'')+'.');},900);
     if(_rc&&(_rc.reconc||_rc.recriadas))setTimeout(function(){toast('✓ Parcelas reconciliadas: '+(_rc.reconc+_rc.recriadas)+' pagamento'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+' vinculado'+((_rc.reconc+_rc.recriadas)!==1?'s':'')+'.');},1400);
     if(_dd&&_dd.removidos)setTimeout(function(){toast('✓ '+_dd.removidos+' lançamento'+(_dd.removidos!==1?'s':'')+' de cartão duplicado'+(_dd.removidos!==1?'s':'')+' removido'+(_dd.removidos!==1?'s':'')+'.');},1900);

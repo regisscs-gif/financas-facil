@@ -220,3 +220,21 @@ test('cofSaldo é sempre a soma das movimentações', () => {
   eq(core.cofSaldo(db, 1), 70);
   eq(core.cofSaldo(db, 3), 0);
 });
+
+test('vencimentoFixo: o dia do fixo dentro da janela do ciclo (API /fixos)', () => {
+  const cal = {modelo:'cal', diaInicio:1};
+  eq(core.vencimentoFixo(cal, '2026-11', 10), '2026-11-10');
+  eq(core.vencimentoFixo(cal, '2026-02', 31), '2026-02-28');              // dia maior que o mês = último dia
+  // ciclo 2026-11 = 23/10–24/11: dia 28 vence 28/10 (não 28/11, que já é do ciclo 2026-12)
+  eq(core.vencimentoFixo(CUSTOM25, '2026-11', 28), '2026-10-28');
+  eq(core.vencimentoFixo(CUSTOM25, '2026-11', 10), '2026-11-10');
+  eq(core.vencimentoFixo(CUSTOM25, '2026-11', 23), '2026-11-23');        // 23/10 e 23/11 na janela: o do mês do ciclo
+  eq(core.vencimentoFixo(CUSTOM25, '2026-01', 30), '2025-12-30');        // vira o ano
+  // âncora que adia o início para 28/10: dias 25–27 ficam fora → o limite mais próximo
+  const anc = {...CUSTOM25, iniCiclo:{'2026-11':'2026-10-28'}};
+  eq(core.vencimentoFixo(anc, '2026-11', 26), '2026-10-28');
+  for (const [mk, dia] of [['2026-11', 28], ['2026-03', 31], ['2026-01', 2]]) {
+    const v = core.vencimentoFixo(CUSTOM25, mk, dia);
+    eq(core.cicloMesKey(CUSTOM25, v), mk, `${mk} dia ${dia} → ${v} pertence ao ciclo`);
+  }
+});

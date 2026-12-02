@@ -136,7 +136,6 @@ export function lancamentos(ctx: Contexto) {
 export function fixosDoCiclo(ctx: Contexto, mkTxt: string) {
   const { mk, m, y } = lerMk(ctx, mkTxt), db = ctx.db;
   const vers = core.versoesVigentes(db, mk), cp = core.comprometimento(db, m, y);
-  const ult = new Date(y, m + 1, 0).getDate();
   const lancPorId = (id: number) => db.lancs.find((l: any) => l.id === id);
   const pub = (l: any) => l ? { lancamentoId: "c" + l.id, data: l.data, valor: centavos(l.val), descricao: l.desc } : null;
   const fixos = Object.keys(vers).map((g) => {
@@ -153,7 +152,8 @@ export function fixosDoCiclo(ctx: Contexto, mkTxt: string) {
     }
     return {
       gid: f.gid, descricao: plano.desc, categoria: plano.cat, tipo: f.tipo === "r" ? "receita" : "despesa",
-      planejado: centavos(plano.val), vencimento: mk + "-" + core.pad(Math.min(plano.dia || f.dia || 1, ult)), situacao, pagoCom,
+      planejado: centavos(plano.val), vencimento: core.vencimentoFixo(db.cfg, mk, plano.dia || f.dia || 1),
+      diaInformado: !!(plano.dia || f.dia), situacao, pagoCom,
     };
   }).sort((a, b) => a.vencimento < b.vencimento ? -1 : a.vencimento > b.vencimento ? 1 : a.gid - b.gid);
   return { mk, fixos };

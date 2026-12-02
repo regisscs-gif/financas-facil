@@ -64,6 +64,7 @@ Deno.test("api: fixos, categorias, cofrinhos, contas, pendentes", async () => {
   const fx = (await get("/v1/ciclos/2026-11/fixos")).corpo.fixos;
   assertEquals(fx.map((f: any) => [f.descricao, f.planejado, f.vencimento]),
     [["Salário", 1000000, "2026-11-05"], ["Aluguel", 250000, "2026-11-10"], ["Internet", 10000, "2026-11-15"]]);
+  assert(fx.every((f: any) => f.diaInformado === true));
   const cats = (await get("/v1/categorias")).corpo;
   assertEquals(cats.despesa.length, 8);
   assert(cats.despesa.every((c: any) => typeof c.emoji === "string" && c.emoji));
@@ -100,4 +101,17 @@ Deno.test("api: cada chave só vê a própria conta e leitura nunca grava", asyn
   await get("/v1/ciclos/atual/resumo");
   assert(!n.chamadas.some((c) => c.startsWith("PATCH") || (c.startsWith("POST") && !c.includes("rpc/"))), "nenhuma escrita");
   assertEquals(n.financas[U].rev, 3);
+});
+
+Deno.test("api: vencimento do fixo cai dentro do ciclo personalizado; sem dia cadastrado vem diaInformado=false", async () => {
+  const { n, get } = await montar();
+  const d = n.financas[U].dados;
+  d.cfg = { modelo: "custom", diaInicio: 25 };                  // ciclo 2026-11 = 23/10–24/11
+  d.fixos.find((f: any) => f.desc === "Internet").dia = 28;
+  d.fixos.find((f: any) => f.desc === "Aluguel").dia = 0;
+  const fx = (await get("/v1/ciclos/2026-11/fixos")).corpo.fixos;
+  const por = Object.fromEntries(fx.map((f: any) => [f.descricao, f]));
+  assertEquals([por.Internet.vencimento, por.Internet.diaInformado], ["2026-10-28", true]);
+  assertEquals([por["Salário"].vencimento, por.Aluguel.diaInformado], ["2026-11-05", false]);
+  assertEquals(fx.map((f: any) => f.vencimento), [...fx.map((f: any) => f.vencimento)].sort(), "ordenados por data");
 });

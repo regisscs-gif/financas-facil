@@ -73,7 +73,10 @@ Gasto (`e`, padrão) ou receita (`r`) por categoria no ciclo, conta + cartão (s
 dos 12 ciclos que terminam em `{mk}`.
 
 ### `GET /v1/ciclos/{mk}/fixos`
-`{mk, fixos:[{gid, descricao, categoria, tipo, planejado, vencimento, situacao, pagoCom}]}`. `situacao`:
+`{mk, fixos:[{gid, descricao, categoria, tipo, planejado, vencimento, diaInformado, situacao, pagoCom}]}`.
+`vencimento` = o dia cadastrado no fixo, **dentro da janela do ciclo** (ciclo personalizado 23/10–24/11: dia 28 →
+`2026-10-28`; dia maior que o mês = último dia). `diaInformado: false` = o fixo não tem dia no cadastro e o
+`vencimento` usa o dia 1 só para ordenar — não use como data real. `situacao`:
 `pago` (ligado a um débito importado; `pagoCom` = `{lancamentoId,data,valor,descricao}`), `pago_por_fora`,
 `pago_provavel` (débito de mesma categoria e valor próximo, ainda não ligado), `pendente`, `removido_no_mes`.
 

@@ -88,8 +88,8 @@ conta: `{conta, fixoGid, importado}` (`parcela` = `{n,total,paga}`) · cartão: 
 As linhas agregadas "Fatura do cartão" do app **não** aparecem (as compras já estão aqui).
 
 ### `GET /v1/cartoes`
-`{cartoes:[{id, nome, limite, diaFechamento, diaVencimento, faturaAtual, banco}]}`. `faturaAtual` = `{mk}` da fatura
-aberta hoje; `banco` = `{limite, disponivel, atualizadoEm}` lido do banco pela sincronização (ou `null`).
+`{cartoes:[{id, nome, limite, diaFechamento, diaVencimento, faturaAtual, banco}]}`. `faturaAtual` = o `mk` (texto `"YYYY-MM"`, não um objeto) da
+fatura aberta hoje; `banco` = `{limite, disponivel, atualizadoEm}` lido do banco pela sincronização (ou `null`).
 
 ### `GET /v1/cartoes/{id}/faturas/{mk}`
 `{cartao:{id,nome}, mk, janela:{inicio,fim}, fechamento, vencimento, totalEu, totalFamilia,

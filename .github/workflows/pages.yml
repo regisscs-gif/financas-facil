@@ -76,7 +76,9 @@ jobs:
         uses: actions/configure-pages@v6
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
+        # Fixado no SHA do último deploy bom: em 12/2026 a tag v5 passou a gerar um artefato que o
+        # deploy-pages@v5 não encontra ("No artifacts named github-pages").
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: _site
 

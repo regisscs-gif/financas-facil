@@ -61,6 +61,31 @@ export function emo(c){
 
 export function catsDoTipo(db,t){return t==='r'?(db.catsR||[]):(db.catsE||[]);}
 
+// Categorias genéricas que a categorização automática (Pluggy, extrato, fatura) devolve →
+// equivalentes que o usuário costuma ter. A 1ª que existir na lista dele vence.
+const SINONIMOS={
+  'Alimentação':['Alimentação','Supermercado','Mercado','Restaurante'],
+  'Transporte':['Transporte','Combustível','Carro','Uber'],
+  'Moradia':['Moradia','Casa - Custos','Casa','Aluguel'],
+  'Saúde':['Saúde','Farmácia'],
+  'Lazer':['Lazer','Assinaturas','Viagem'],
+  'Educação':['Educação','Escola','Curso'],
+  'Vestuário':['Vestuário','Roupas'],
+  'Impostos':['Impostos','Imposto','Taxas'],
+  'Salário':['Salário','Salario','Renda'],
+  'Investimentos':['Investimentos','Investimento','Rendimentos'],
+  'Freelance':['Freelance','Renda Extra'],
+};
+// Garante que a categoria existe na lista do tipo (inv 20): a própria, um sinônimo,
+// 'Outros' ou, por fim, a última da lista. Nunca cria categoria nem devolve uma removida.
+export function catValida(db,t,cat){
+  var arr=catsDoTipo(db,t);
+  if(!arr.length||arr.indexOf(cat)>=0)return cat;
+  var sin=SINONIMOS[cat]||[];
+  for(var i=0;i<sin.length;i++)if(arr.indexOf(sin[i])>=0)return sin[i];
+  return arr.indexOf('Outros')>=0?'Outros':arr[arr.length-1];
+}
+
 // Quantos registros usam a categoria (lançamentos, cartão, fixos e ocorrências de edição).
 export function contarCatUso(db,t,cat){
   var n=0;

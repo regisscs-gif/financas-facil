@@ -15,7 +15,7 @@ import {pad,addDiasStr} from './datas.js';
 import {cfgComAncoras,cicloMesKey,ancorasMarcadas,gravarAncoras} from './ciclo.js';
 import {fixosVigentes} from './fixos.js';
 import {dkNorm,ccParcKey,ccParcKeyParts} from './parcelas.js';
-import {catsDoTipo} from './categorias.js';
+import {catsDoTipo,catValida} from './categorias.js';
 import {syncFaturas} from './cartoes.js';
 
 export function mapCatPluggy(plCat,desc,tipo){
@@ -101,7 +101,7 @@ export function buildSyncCandidates(db,data,existing,existDV){
       var gk=t.accountId+'|'+dkNorm(base)+'|'+inst.total+'|'+Math.round(val*100);
       if(!groups[gk]){
         groups[gk]={accountId:t.accountId,desc:base,val:val,total:inst.total,
-          cat:mapCatPluggy(t.category,base,'e'),repN:inst.n,repDate:t.date,plIds:[]};
+          cat:catValida(db,'e',mapCatPluggy(t.category,base,'e')),repN:inst.n,repDate:t.date,plIds:[]};
         out.push({__group:gk});
       }
       var g=groups[gk];g.plIds.push(t.plId);
@@ -114,14 +114,14 @@ export function buildSyncCandidates(db,data,existing,existDV){
       var isPay=isCardPaymentPl(t.category,t.description)||/estorno|refund|reversal|devolu|cashback|chargeback/.test(s);
       var flag=dv?'ja_existe':(isPay?'card_credit':null);
       out.push({target:'cc',accountId:t.accountId,desc:t.description,val:val,data:t.date,
-        cat:mapCatPluggy(t.category,t.description,'e'),titular:'eu',ccId:(cfg[t.accountId]||{}).ccId,
+        cat:catValida(db,'e',mapCatPluggy(t.category,t.description,'e')),titular:'eu',ccId:(cfg[t.accountId]||{}).ccId,
         plId:t.plId,flag:flag,dupOf:dv||null,checked:!flag});
     }else{
       var tipo=(t.amount<0)?'e':'r';
       var f=dv?'ja_existe':(isCardPaymentPl(t.category,t.description)?'card_payment':null);
       var acc=accById[t.accountId]||{};
       out.push({target:'lancs',tipo:tipo,desc:t.description,val:val,data:t.date,
-        cat:mapCatPluggy(t.category,t.description,tipo),plId:t.plId,flag:f,dupOf:dv||null,checked:!f,
+        cat:catValida(db,tipo,mapCatPluggy(t.category,t.description,tipo)),plId:t.plId,flag:f,dupOf:dv||null,checked:!f,
         plAccId:t.accountId,banco:acc.banco||'Banco',plItemId:acc.plItemId});
     }
   });
@@ -241,6 +241,7 @@ export function aplicarTriagem(db,cands,fixosSup,ancoras,hoje){
   var existParc={};db.ccLancs.forEach(function(l){var k=ccParcKey(l);if(k)existParc[k]=true;});
   var addL=0,addC=0,nSup=0;
   marcados.forEach(function(c){
+    c.cat=catValida(db,c.target==='lancs'?c.tipo:'e',c.cat); // pendente antigo pode trazer categoria já removida
     if(c.target==='lancs'){
       var nl={id:db.nid++,desc:c.desc,val:c.val,data:c.data,cat:c.cat,tipo:c.tipo,sub:'imp',plId:c.plId,contaId:resolveConta(c),csvKey:c.data+'|'+c.desc+'|'+c.val};
       db.lancs.push(nl);addL++;

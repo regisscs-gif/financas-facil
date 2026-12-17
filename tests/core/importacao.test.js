@@ -323,3 +323,44 @@ test('resolverPendente: fixo já baixado no ciclo é recusado', () => {
   const t = triagemUm(db, [tx({plId:'a', description:'PIX VIVO', amount:-100, date:'2026-11-15'})]);
   eq(core.resolverPendente(db, Object.assign({id:'a', acao:'importar', fixo:{gid:1, mk:'2026-11'}, hoje:'2026-11-26'}, t)).erro, 'fixo_ja_pago');
 });
+
+// ── categorias removidas (inv 20) ──
+test('inv 20: catValida nunca devolve categoria que não existe na conta', () => {
+  const db = novoDb({catsE:['Supermercado','Combustível','Casa - Custos','Outros','Bike'], catsR:['Salário','Investimento']});
+  eq(core.catValida(db, 'e', 'Bike'), 'Bike');
+  eq(core.catValida(db, 'e', 'Alimentação'), 'Supermercado');
+  eq(core.catValida(db, 'e', 'Transporte'), 'Combustível');
+  eq(core.catValida(db, 'e', 'Moradia'), 'Casa - Custos');
+  eq(core.catValida(db, 'e', 'Vestuário'), 'Outros');
+  eq(core.catValida(db, 'r', 'Investimentos'), 'Investimento');
+  eq(core.catValida(novoDb({catsE:['Carro','Bike']}), 'e', 'Saúde'), 'Bike', 'sem Outros: a última da lista');
+});
+
+test('inv 20: candidato da Pluggy e triagem só usam categorias existentes', () => {
+  const db = novoDb({catsE:['Supermercado','Combustível','Outros']});
+  const r = preparar(db, [
+    tx({plId:'a', date:'2026-11-28', amount:-298.93, description:'SUPERMERCADO SAO ROQUE', category:'Groceries'}),
+    card({plId:'b', date:'2026-11-27', amount:150, description:'SEM PARAR ABASTECE', category:'Gas stations'}),
+    card({plId:'c', date:'2026-11-26', amount:67.08, description:'MERCADOLIVRE', category:'Housing'}),
+  ]);
+  eq(r.candidates.map(c => c.cat), ['Supermercado', 'Combustível', 'Outros']);
+  // pendente montado antes da categoria ser removida: a triagem corrige na hora de gravar
+  r.candidates[0].cat = 'Alimentação';
+  core.aplicarTriagem(db, r.candidates, [], [], '2026-11-30');
+  eq(db.lancs.filter(l => l.sub !== 'fat').map(l => l.cat).concat(db.ccLancs.map(l => l.cat)), ['Supermercado', 'Combustível', 'Outros']);
+});
+
+test('recategorizar recusa categoria inexistente; definirTitular muda a série e refaz a fatura', () => {
+  const db = novoDb({ccLancs:[
+    {id:1, ccId:7, desc:'Bike 1/3', val:100, data:'2026-11-01', cat:'Lazer', titular:'eu', sub:'pa', pid:'p1', pn:1, pt:3},
+    {id:2, ccId:7, desc:'Bike 2/3', val:100, data:'2026-12-01', cat:'Lazer', titular:'eu', sub:'pa', pid:'p1', pn:2, pt:3},
+    {id:3, ccId:7, desc:'Uber', val:30, data:'2026-11-02', cat:'Lazer', titular:'eu', sub:'av'},
+  ]});
+  eq(core.recategorizar(db, {origem:'cc', id:3, cat:'Transporte'}).erro, 'cat_inexistente');
+  eq(core.recategorizar(db, {origem:'cc', id:3, cat:'Alimentação'}).ok, true);
+  const r = core.definirTitular(db, {id:1, titular:'fam'});
+  eq([r.ok, r.serie], [true, true]);
+  eq(db.ccLancs.map(l => l.titular), ['fam', 'fam', 'eu']);
+  eq(core.definirTitular(db, {id:3, titular:'x'}).erro, 'parametro_invalido');
+  eq(db.lancs.filter(l => l.sub === 'fat').reduce((s, l) => s + l.val, 0), 30, 'inv 2/8: fatura refeita só com o gasto "eu"');
+});

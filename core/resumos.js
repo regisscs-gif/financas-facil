@@ -68,11 +68,11 @@ export function evoRegistros(db,m,y,t){
   db.lancs.forEach(function(l){
     if(l.sub==='fat'||l.tipo!==t)return;
     if(!pertenceCiclo(db.cfg,l.data,m,y))return;
-    out.push({desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'lanc',contaId:l.contaId,sub:l.sub,pn:l.pn,pt:l.pt});
+    out.push({id:l.id,desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'lanc',contaId:l.contaId,sub:l.sub,pn:l.pn,pt:l.pt});
   });
   if(t==='e')(db.ccLancs||[]).forEach(function(l){
     if(l.titular!=='eu'||!pertenceCiclo(db.cfg,l.data,m,y))return;
-    out.push({desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'cc',ccId:l.ccId,sub:l.sub,pn:l.pn,pt:l.pt});
+    out.push({id:l.id,desc:l.desc,data:l.data,cat:l.cat,val:l.val,origem:'cc',ccId:l.ccId,titular:l.titular,sub:l.sub,pn:l.pn,pt:l.pt});
   });
   return out;
 }

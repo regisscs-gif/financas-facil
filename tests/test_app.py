@@ -261,7 +261,7 @@ def t_schema_mais_novo(app):
 def t_nav(app):
     app.abrir()
     for pg, fab in [('dash', False), ('lanc', True), ('fix', True), ('parc', False), ('cc', True),
-                    ('rev', False), ('evo', False), ('cfg', False)]:
+                    ('evo', False), ('cfg', False)]:
         app.nav(pg)
         eq(app.visivel('#fab'), fab, 'botão + na aba %s' % pg)
 
@@ -1138,31 +1138,15 @@ def t_pl_remover(app):
     eq(len([l for l in d['lancs'] if l['sub'] != 'fat']), 3, 'lançamentos mantidos')
 
 
-# ═════════════════════════════════════════════════════════
-# REVISAR
-# ═════════════════════════════════════════════════════════
-@teste('Revisar', 'lista conta + cartão do ciclo, filtros e recategorizar na linha')
-def t_rev(app):
+@teste('Evolução', 'corrigir parcela muda a série inteira', dados=_sofa)
+def t_recat_serie(app):
     app.abrir()
-    app.nav('rev')
-    check('5 registros' in app.texto('#rev-filtros'), 'Mercado, Freela, Restaurante, Presente, Uber: %s' % app.texto('#rev-filtros'))
-    check('Família' in app.page.locator('#rev-list .it', has_text='Presente mae').inner_text(), 'tag família')
-    app.page.locator('#rev-filtros select').nth(0).select_option('r')
-    check('1 registro' in app.texto('#rev-filtros'), 'filtro receitas')
-    app.page.locator('#rev-filtros select').nth(0).select_option('all')
-    app.page.locator('#rev-filtros select').nth(2).select_option('cc')
-    check('3 registros' in app.texto('#rev-filtros'), 'filtro cartão')
-    app.page.locator('#rev-filtros select').nth(2).select_option('all')
-    app.page.locator('#rev-list .it', has_text='Mercado').locator('select').select_option('Lazer')
-    app.esperar_toast('Categoria atualizada')
-    eq([l['cat'] for l in app.salvo()['lancs'] if l['desc'] == 'Mercado'], ['Lazer'], 'categoria gravada')
-
-
-@teste('Revisar', 'recategorizar parcela muda a série inteira', dados=_sofa)
-def t_rev_serie(app):
-    app.abrir()
-    app.nav('rev')
-    app.page.locator('#rev-list .it', has_text='Sofá').locator('select').select_option('Lazer')
+    app.nav('evo')
+    app.page.click('#evo-mes .it:has-text("Sofá")')
+    app.esperar_modal('ov-recat')
+    check('3 parcelas' in app.texto('#recat-content'), 'avisa que vale para a série')
+    app.page.click('#recat-cats button:has-text("Lazer")')
+    app.page.click('#recat-content .sbtn')
     app.esperar_toast('Categoria atualizada')
     eq({l['cat'] for l in app.salvo()['lancs'] if l.get('pid') == 200}, {'Lazer'}, 'todas as parcelas')
 
@@ -1180,9 +1164,74 @@ def t_evo(app):
     app.page.locator('#evo-content svg rect').nth(10).click()
     t = app.texto('#evo-content')
     check('Outubro 2026' in t and 'Farmácia' in t, 'drill de Outubro')
-    app.page.locator('#evo-content select').nth(0).select_option('r')
+    app.page.click('#evo-tipo button:has-text("Receitas")')
     app.page.locator('#evo-content svg rect').nth(11).click()
     check('Freela' in app.texto('#evo-content'), 'receitas de Novembro')
+
+
+@teste('Evolução', 'não segue o mês do topo; categorias lado a lado filtram o gráfico com um toque')
+def t_evo_cats(app):
+    app.abrir()
+    app.page.click('#mprev')
+    app.page.click('#mprev')
+    app.nav('evo')
+    check('Novembro 2026' in app.texto('#evo-mes'), 'janela termina no ciclo de hoje, não no mês do topo')
+    cats = app.texto('#evo-cats')
+    check('Alimentação' in cats and 'Transporte' in cats and 'Saúde' in cats, 'todas as categorias listadas: %s' % cats)
+    app.page.click('#evo-cats .evo-cat:has-text("Alimentação")')
+    t = app.texto('#evo-mes')
+    check('Mercado' in t and 'Restaurante' in t and 'Uber' not in t, 'filtrado por Alimentação: %s' % t)
+    app.page.click('#evo-cats .evo-cat:has-text("Alimentação")')
+    check('Uber' in app.texto('#evo-mes'), 'segundo toque limpa o filtro')
+
+
+@teste('Evolução', 'toque no lançamento troca categoria e marca compra do cartão como Família')
+def t_evo_recat(app):
+    app.abrir()
+    app.nav('evo')
+    app.page.click('#evo-mes .it:has-text("Restaurante")')
+    app.esperar_modal('ov-recat')
+    app.page.click('#recat-cats button:has-text("Lazer")')
+    app.page.click('#recat-tit button:has-text("Família")')
+    app.page.click('#recat-content .sbtn')
+    app.esperar_toast('Categoria atualizada')
+    cc = [l for l in app.salvo()['ccLancs'] if l['id'] == 21][0]
+    eq((cc['cat'], cc['titular']), ('Lazer', 'fam'), 'categoria e titular gravados')
+    check('Restaurante' not in app.texto('#evo-mes'), 'gasto da família sai da Evolução')
+    app.page.click('#evo-mes .it:has-text("Mercado")')
+    app.esperar_modal('ov-recat')
+    check(not app.visivel('#recat-tit'), 'lançamento de conta não tem Eu/Família')
+
+
+# ═════════════════════════════════════════════════════════
+# DASHBOARD CLICÁVEL
+# ═════════════════════════════════════════════════════════
+@teste('Dashboard', 'cards, donut e top 10 abrem o detalhe; cartão leva à fatura')
+def t_dash_detalhe(app):
+    app.abrir()
+    app.page.click('#d-exp-card')
+    app.esperar_modal('ov-det')
+    t = app.texto('#det-content')
+    check('Aluguel' in t and 'Mercado' in t, 'despesas do ciclo: %s' % t)
+    app.page.click('#det-content .cbtn:has-text("Fechar")')
+    app.page.click('#proj-donut .tap:has-text("Alimentação")')
+    app.esperar_modal('ov-det')
+    t = app.texto('#det-content')
+    check('Mercado' in t and 'Restaurante' in t and 'Uber' not in t and 'R$ 500,00' in t, 'detalhe de Alimentação: %s' % t)
+    app.page.click('#det-content .it:has-text("Mercado")')
+    app.esperar_modal('ov-recat')
+    app.page.click('#recat-cats button:has-text("Saúde")')
+    app.page.click('#recat-content .sbtn')
+    app.esperar_toast('Categoria atualizada')
+    check('Mercado' not in app.texto('#det-content'), 'detalhe atualiza na hora')
+    eq([l['cat'] for l in app.salvo()['lancs'] if l['desc'] == 'Mercado'], ['Saúde'], 'gravado')
+    app.page.click('#det-content .cbtn:has-text("Ver os últimos 12 meses")')
+    app.page.wait_for_selector('#pg-evo.on')
+    check('Alimentação ✕' in app.texto('#evo-content'), 'Evolução já filtrada pela categoria')
+    app.nav('dash')
+    app.page.click('#d-cc-card .tap')
+    app.page.wait_for_selector('#pg-cc.on')
+    check(app.visivel('#cc-fatura-wrap'), 'abre a fatura do cartão')
 
 
 # ═════════════════════════════════════════════════════════

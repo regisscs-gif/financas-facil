@@ -19,11 +19,25 @@ export function recategorizar(db,a){
   var alvo=arr.find(function(x){return x.id===a.id;});
   if(!alvo)return erro('nao_encontrado','Lançamento '+a.id+' não encontrado');
   if(alvo.sub==='fat')return erro('fatura','A categoria da fatura é fixa (Cartão de Crédito)');
+  if(catsDoTipo(db,a.origem==='cc'?'e':alvo.tipo).indexOf(a.cat)<0)return erro('cat_inexistente','Categoria "'+a.cat+'" não existe');
   var serie=alvo.sub==='pa'&&alvo.pid!=null;
   if(serie)arr.forEach(function(x){if(x.sub==='pa'&&x.pid===alvo.pid)x.cat=a.cat;});
   else alvo.cat=a.cat;
   if(a.origem==='cc')syncFaturas(db);
   return{ok:true,serie:serie,log:['recat',{origem:a.origem,id:a.id,cat:a.cat,serie:serie}]};
+}
+
+// Compra de cartão: de quem é o gasto ('eu' conta como despesa; 'fam' é a reembolsar).
+// Parcela muda a série inteira (mesmo pid), como recategorizar.
+export function definirTitular(db,a){
+  if(a.titular!=='eu'&&a.titular!=='fam')return erro('parametro_invalido','titular deve ser "eu" ou "fam"');
+  var alvo=(db.ccLancs||[]).find(function(x){return x.id===a.id;});
+  if(!alvo)return erro('nao_encontrado','Compra '+a.id+' não encontrada');
+  var serie=alvo.sub==='pa'&&alvo.pid!=null;
+  if(serie)db.ccLancs.forEach(function(x){if(x.sub==='pa'&&x.pid===alvo.pid)x.titular=a.titular;});
+  else alvo.titular=a.titular;
+  syncFaturas(db);
+  return{ok:true,serie:serie,log:['titular',{id:a.id,titular:a.titular,serie:serie}]};
 }
 
 export function adicionarCategoria(db,a){
